@@ -17,8 +17,18 @@ const app = express();
 const port = Number(process.env.PORT || 4000);
 const uploadsDir = resolve('./data/uploads');
 const mediaDir = resolve('./data/transcoded');
+const bugMediaDir = resolve('./data/bug-reports');
 mkdirSync(uploadsDir, { recursive: true });
 mkdirSync(mediaDir, { recursive: true });
+mkdirSync(bugMediaDir, { recursive: true });
+
+const APP_VERSION = (() => {
+  try {
+    return String(JSON.parse(readFileSync(resolve('./package.json'), 'utf8')).version || 'dev');
+  } catch {
+    return 'dev';
+  }
+})();
 
 const VIEW_COUNT_AFTER_SECONDS = Math.max(1, Math.min(120, Number(process.env.VIEW_COUNT_AFTER_SECONDS || 10) || 10));
 const VIEW_DEDUPE_MINUTES = Math.max(1, Math.min(24 * 60, Number(process.env.VIEW_DEDUPE_MINUTES || 60) || 60));
@@ -158,6 +168,18 @@ app.use('/media', async (req, res, next) => {
   } catch (error) { next(error); }
 }, express.static(mediaDir, { maxAge: '1h', fallthrough: false, dotfiles: 'deny' }));
 
+
+app.use('/bug-media', async (req, res, next) => {
+  try {
+    const publicPath = `/bug-media${req.path.startsWith('/') ? req.path : `/${req.path}`}`;
+    const bug = db.prepare('SELECT reporter_id FROM bug_reports WHERE screenshot_url=? LIMIT 1').get(publicPath) as any;
+    if (!bug) return res.status(404).end();
+    const user = await optionalUser(req);
+    if (!user || (user.id !== bug.reporter_id && user.role !== 'admin')) return res.status(404).end();
+    next();
+  } catch (error) { next(error); }
+}, express.static(bugMediaDir, { maxAge: '15m', fallthrough: false, dotfiles: 'deny' }));
+
 const authLimit = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false });
 const writeLimit = rateLimit({ windowMs: 60_000, limit: 45, standardHeaders: 'draft-8', legacyHeaders: false });
 const uploadLimit = rateLimit({ windowMs: 60 * 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
@@ -267,6 +289,30 @@ function hydrateBugReport(row: any) {
   return { ...row, client_context: parseBugClientContext(row.client_context) };
 }
 
+
+function bugEvents(bugId: string) {
+  return db.prepare(`
+    SELECT e.*,u.display_name actor_name,u.username actor_username
+    FROM bug_report_events e
+    LEFT JOIN users u ON u.id=e.actor_id
+    WHERE e.bug_report_id=?
+    ORDER BY e.created_at ASC
+  `).all(bugId);
+}
+
+function addBugEvent(options: {
+  bugId: string;
+  actorId?: string | null;
+  eventType: string;
+  fromStatus?: string;
+  toStatus?: string;
+  message?: string;
+  createdAt?: string;
+}) {
+  db.prepare(`INSERT INTO bug_report_events (id,bug_report_id,actor_id,event_type,from_status,to_status,message,created_at) VALUES (?,?,?,?,?,?,?,?)`)
+    .run(uid(), options.bugId, options.actorId || null, options.eventType, options.fromStatus || '', options.toStatus || '', cleanText(options.message || '', 4000), options.createdAt || now());
+}
+
 function parseTags(raw: unknown, fallback = false) {
   if (raw === undefined && fallback) return [process.env.DEFAULT_VIDEO_TAG || 'NekoStream'];
   const parts = Array.isArray(raw) ? raw.map(String) : String(raw ?? '').split(',');
@@ -323,6 +369,7 @@ function safeUploadExtension(file: Express.Multer.File) {
 app.get('/api/health', (_req, res) => res.json({
   ok: true,
   service: 'NekoStream API',
+  version: APP_VERSION,
   workers: Number(process.env.TRANSCODE_WORKERS || 1)
 }));
 
@@ -720,7 +767,7 @@ app.patch('/api/me/profile', writeLimit, requireAuth, (req, res) => {
 
 app.get('/api/me/notifications', requireAuth, (req, res) => {
   const user = (req as any).user;
-  const notifications = db.prepare(`SELECT n.*,u.display_name actor_name,u.avatar_url actor_avatar FROM notifications n LEFT JOIN users u ON u.id=n.actor_id WHERE n.user_id=? ORDER BY n.created_at DESC LIMIT 100`).all(user.id);
+  const notifications = db.prepare(`SELECT n.*,u.display_name actor_name,u.username actor_username,u.avatar_url actor_avatar FROM notifications n LEFT JOIN users u ON u.id=n.actor_id WHERE n.user_id=? ORDER BY n.created_at DESC LIMIT 100`).all(user.id);
   res.json({ notifications });
 });
 app.post('/api/me/notifications/read', writeLimit, requireAuth, (req, res) => {
@@ -821,6 +868,22 @@ const upload = multer({
   }
 });
 
+const bugScreenshotStorage = multer.diskStorage({
+  destination: bugMediaDir,
+  filename: (_req, file, callback) => callback(null, `${Date.now()}-${uid()}${safeUploadExtension(file)}`)
+});
+const bugScreenshotUpload = multer({
+  storage: bugScreenshotStorage,
+  limits: { fileSize: 6 * 1024 * 1024, files: 1, fields: 30 },
+  fileFilter: (_req, file, callback) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      callback(new Error('Скриншот должен быть JPEG, PNG или WebP'));
+      return;
+    }
+    callback(null, true);
+  }
+});
+
 function queueQuota(req: Request, res: Response, next: NextFunction) {
   const user = (req as any).user;
   const count = Number((db.prepare(`SELECT COUNT(*) c FROM processing_jobs WHERE creator_id=? AND status IN ('queued','processing')`).get(user.id) as any).c || 0);
@@ -883,7 +946,12 @@ app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota,
           .run(jobId, id, user.id, t);
         notify(user.id, 'video_queued', `«${cleanText(data.title, 140)}» принято и поставлено в очередь обработки.`, { targetType: 'video', targetId: id });
       } else {
-        notify(user.id, 'video_ready', `«${cleanText(data.title, 140)}» опубликовано как внешний источник.`, { targetType: 'video', targetId: id });
+        const cleanTitle = cleanText(data.title, 140);
+        notify(user.id, 'video_ready', `«${cleanTitle}» опубликовано как внешний источник.`, { targetType: 'video', targetId: id });
+        const followers = db.prepare('SELECT follower_id FROM follows WHERE creator_id=?').all(user.id) as Array<{ follower_id: string }>;
+        for (const follower of followers) {
+          notify(follower.follower_id, 'new_video', `${user.display_name} (@${user.username}) выпустил «${cleanTitle}».`, { actorId: user.id, targetType: 'video', targetId: id });
+        }
       }
       db.exec('COMMIT');
       transactionOpen = false;
@@ -1062,9 +1130,18 @@ app.get('/api/studio/videos/:id/analytics', requireAuth, (req, res) => {
 });
 
 // BUG REPORTS
-app.post('/api/bug-reports', bugReportLimit, requireAuth, (req, res) => {
+app.post('/api/bug-reports', bugReportLimit, requireAuth, bugScreenshotUpload.single('screenshot'), (req, res) => {
+  const screenshot = req.file;
+  const cleanup = () => {
+    if (screenshot?.path && existsSync(screenshot.path)) rmSync(screenshot.path, { force: true });
+  };
   try {
     const user = (req as any).user;
+    let parsedClientContext: unknown = req.body.clientContext;
+    if (typeof parsedClientContext === 'string' && parsedClientContext.trim()) {
+      try { parsedClientContext = JSON.parse(parsedClientContext); }
+      catch { parsedClientContext = {}; }
+    }
     const data = z.object({
       title: z.string().min(4).max(120),
       description: z.string().min(10).max(6000),
@@ -1074,69 +1151,85 @@ app.post('/api/bug-reports', bugReportLimit, requireAuth, (req, res) => {
       severity: z.enum(['low', 'normal', 'high', 'critical']).default('normal'),
       pageUrl: z.string().max(500).default(''),
       userAgent: z.string().max(500).default(''),
-      clientContext: z.object({
-        deviceType: z.string().max(32).optional(),
-        os: z.string().max(80).optional(),
-        browser: z.string().max(80).optional(),
-        platform: z.string().max(80).optional(),
-        screen: z.string().max(40).optional(),
-        viewport: z.string().max(40).optional(),
-        language: z.string().max(40).optional(),
-        timezone: z.string().max(80).optional(),
-        userAgent: z.string().max(500).optional()
-      }).optional()
+      consoleLog: z.string().max(8000).default('')
     }).parse(req.body);
+    if (screenshot && !looksLikeImage(screenshot.path)) throw new Error('Файл скриншота не похож на JPEG/PNG/WebP');
+
     const id = uid();
     const createdAt = now();
     const clientContext = normalizeBugClientContext(
-      data.clientContext ?? { userAgent: data.userAgent },
+      parsedClientContext ?? { userAgent: data.userAgent },
       req.get('user-agent') || ''
     );
-    db.prepare(`
-      INSERT INTO bug_reports (
-        id,reporter_id,title,description,steps,expected,actual,severity,page_url,user_agent,client_context,status,created_at,updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,'open',?,?)
-    `).run(
-      id,
-      user.id,
-      cleanText(data.title, 120),
-      cleanText(data.description, 6000),
-      cleanText(data.steps, 6000),
-      cleanText(data.expected, 3000),
-      cleanText(data.actual, 3000),
-      data.severity,
-      cleanText(data.pageUrl, 500),
-      clientContext.userAgent,
-      JSON.stringify(clientContext),
-      createdAt,
-      createdAt
-    );
-    notify(user.id, 'bug_report_created', `Баг-репорт «${cleanText(data.title, 120)}» зарегистрирован.`, { targetType: 'bug_report', targetId: id });
+    const screenshotUrl = screenshot ? `/bug-media/${screenshot.filename}` : '';
+    let transactionOpen = false;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      transactionOpen = true;
+      db.prepare(`
+        INSERT INTO bug_reports (
+          id,reporter_id,title,description,steps,expected,actual,severity,page_url,user_agent,client_context,
+          screenshot_url,console_log,app_version,status,created_at,updated_at
+        ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',?,?)
+      `).run(
+        id,
+        user.id,
+        cleanText(data.title, 120),
+        cleanText(data.description, 6000),
+        cleanText(data.steps, 6000),
+        cleanText(data.expected, 3000),
+        cleanText(data.actual, 3000),
+        data.severity,
+        cleanText(data.pageUrl, 500),
+        clientContext.userAgent,
+        JSON.stringify(clientContext),
+        screenshotUrl,
+        cleanText(data.consoleLog, 8000),
+        APP_VERSION,
+        createdAt,
+        createdAt
+      );
+      addBugEvent({ bugId: id, actorId: user.id, eventType: 'created', toStatus: 'open', message: 'Баг-репорт создан', createdAt });
+      notify(user.id, 'bug_report_created', `Баг-репорт «${cleanText(data.title, 120)}» зарегистрирован.`, { targetType: 'bug_report', targetId: id });
+      db.exec('COMMIT');
+      transactionOpen = false;
+    } catch (error) {
+      if (transactionOpen) db.exec('ROLLBACK');
+      throw error;
+    }
     res.status(201).json({ id, status: 'open' });
-  } catch (error) { fail(res, error); }
+  } catch (error) {
+    cleanup();
+    fail(res, error);
+  }
 });
 
 app.get('/api/me/bug-reports', requireAuth, (req, res) => {
   const user = (req as any).user;
   const bugs = (db.prepare(`
-    SELECT id,title,description,steps,expected,actual,severity,page_url,user_agent,client_context,status,admin_notes,created_at,updated_at
+    SELECT id,title,description,steps,expected,actual,severity,page_url,user_agent,client_context,
+           screenshot_url,console_log,app_version,fixed_in_version,linked_commit,status,admin_notes,created_at,updated_at
     FROM bug_reports
     WHERE reporter_id=?
     ORDER BY created_at DESC
     LIMIT 50
-  `).all(user.id) as any[]).map(hydrateBugReport);
+  `).all(user.id) as any[]).map(row => {
+    const bug = hydrateBugReport(row);
+    return { ...bug, events: bugEvents(bug.id) };
+  });
   res.json({ bugs });
 });
 
 app.get('/api/me/bug-reports/:id', requireAuth, (req, res) => {
   const user = (req as any).user;
   const bug = hydrateBugReport(db.prepare(`
-    SELECT id,title,description,steps,expected,actual,severity,page_url,user_agent,client_context,status,admin_notes,created_at,updated_at
+    SELECT id,title,description,steps,expected,actual,severity,page_url,user_agent,client_context,
+           screenshot_url,console_log,app_version,fixed_in_version,linked_commit,status,admin_notes,created_at,updated_at
     FROM bug_reports
     WHERE id=? AND reporter_id=?
   `).get(routeParam(req, 'id'), user.id));
   if (!bug) return res.status(404).json({ error: 'Баг-репорт не найден' });
-  res.json({ bug });
+  res.json({ bug, events: bugEvents(bug.id) });
 });
 
 // REPORTS / MODERATION
@@ -1229,21 +1322,45 @@ app.get('/api/admin/bugs/:id', ...requireRole('admin'), (req, res) => {
     WHERE b.id=?
   `).get(routeParam(req, 'id')));
   if (!bug) return res.status(404).json({ error: 'Баг-репорт не найден' });
-  res.json({ bug });
+  res.json({ bug, events: bugEvents(bug.id) });
 });
 app.patch('/api/admin/bugs/:id', ...requireRole('admin'), (req, res) => {
   try {
     const actor = (req as any).user;
     const data = z.object({
       status: z.enum(['open', 'triaged', 'in_progress', 'resolved', 'closed']),
-      notes: z.string().max(4000).default('')
+      notes: z.string().max(4000).default(''),
+      fixedInVersion: z.string().max(32).default(''),
+      linkedCommit: z.string().max(80).default('')
     }).parse(req.body);
     const bug = db.prepare('SELECT * FROM bug_reports WHERE id=?').get(routeParam(req, 'id')) as any;
     if (!bug) return res.status(404).json({ error: 'Баг-репорт не найден' });
-    db.prepare('UPDATE bug_reports SET status=?,admin_notes=?,updated_at=? WHERE id=?')
-      .run(data.status, cleanText(data.notes, 4000), now(), bug.id);
-    audit(actor.id, 'admin.bug.update', 'bug_report', bug.id, { status: data.status });
-    if (bug.reporter_id) notify(bug.reporter_id, 'bug_report_updated', `Статус баг-репорта «${bug.title}» изменён на ${data.status}.`, { targetType: 'bug_report', targetId: bug.id });
+    const stamp = now();
+    const notes = cleanText(data.notes, 4000);
+    const fixedInVersion = cleanText(data.fixedInVersion, 32);
+    const linkedCommit = cleanText(data.linkedCommit, 80);
+    db.prepare('UPDATE bug_reports SET status=?,admin_notes=?,fixed_in_version=?,linked_commit=?,updated_at=? WHERE id=?')
+      .run(data.status, notes, fixedInVersion, linkedCommit, stamp, bug.id);
+
+    const changes: string[] = [];
+    if (bug.status !== data.status) changes.push(`Статус: ${bug.status} → ${data.status}`);
+    if ((bug.admin_notes || '') !== notes && notes) changes.push(notes);
+    if ((bug.fixed_in_version || '') !== fixedInVersion && fixedInVersion) changes.push(`Исправлено в версии ${fixedInVersion}`);
+    if ((bug.linked_commit || '') !== linkedCommit && linkedCommit) changes.push(`Commit: ${linkedCommit}`);
+    addBugEvent({
+      bugId: bug.id,
+      actorId: actor.id,
+      eventType: 'admin_update',
+      fromStatus: bug.status,
+      toStatus: data.status,
+      message: changes.join(' · ') || 'Данные баг-репорта обновлены',
+      createdAt: stamp
+    });
+    audit(actor.id, 'admin.bug.update', 'bug_report', bug.id, { status: data.status, fixedInVersion, linkedCommit });
+    if (bug.reporter_id) {
+      const suffix = fixedInVersion ? ` Исправление отмечено для версии ${fixedInVersion}.` : '';
+      notify(bug.reporter_id, 'bug_report_updated', `Статус баг-репорта «${bug.title}» изменён на ${data.status}.${suffix}`, { actorId: actor.id, targetType: 'bug_report', targetId: bug.id });
+    }
     res.json({ ok: true });
   } catch (error) { fail(res, error); }
 });
@@ -1299,7 +1416,7 @@ if (existsSync(dist)) {
 
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
   console.error(err);
-  if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Файл слишком большой. Лимит — 1 ГБ.' });
+  if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Файл превышает допустимый размер для этого поля.' });
   res.status(500).json({ error: err?.message || 'Внутренняя ошибка сервера' });
 });
 

@@ -322,9 +322,11 @@ async function processJob(job: Job, workerId: string) {
   db.prepare(`UPDATE processing_jobs SET status='completed',stage='ready',progress=100,worker_id=?,completed_at=?,error=NULL WHERE id=?`)
     .run(workerId, finished, job.id);
   notify(video.creator_id, 'video_ready', `Видео «${video.title}» обработано и доступно в нескольких качествах.`, { targetType: 'video', targetId: video.id });
+  const creator = db.prepare('SELECT username,display_name FROM users WHERE id=?').get(video.creator_id) as any;
   const followers = db.prepare('SELECT follower_id FROM follows WHERE creator_id=?').all(video.creator_id) as Array<{ follower_id: string }>;
   for (const follower of followers) {
-    notify(follower.follower_id, 'new_video', `${video.title} — новое видео от автора, на которого вы подписаны.`, { actorId: video.creator_id, targetType: 'video', targetId: video.id });
+    const author = creator ? `${creator.display_name} (@${creator.username})` : 'Автор';
+    notify(follower.follower_id, 'new_video', `${author} выпустил «${video.title}».`, { actorId: video.creator_id, targetType: 'video', targetId: video.id });
   }
 }
 

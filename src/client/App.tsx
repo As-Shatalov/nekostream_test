@@ -28,6 +28,7 @@ import {
   Bell,
   Bookmark,
   Bug,
+  Camera,
   CheckCircle2,
   ChevronDown,
   Clock3,
@@ -49,6 +50,7 @@ import {
   Menu,
   MessageCircle,
   Moon,
+  Paperclip,
   Play,
   Radio,
   RefreshCw,
@@ -635,12 +637,26 @@ function MeOverview({ summary }: { summary: any }) {
   return <><SectionTitle icon={<UserIcon />} title="Мой NekoStream" sub="Личная библиотека, подписки и активность в одном месте" /><div className="me-stat-grid"><Stat n={c.followers} label="Подписчики" /><Stat n={c.following} label="Подписки" /><Stat n={c.videos} label="Мои видео" /><Stat n={c.playlists} label="Плейлисты" /></div><div className="me-quick-grid"><Link to="/studio"><Upload /><div><strong>Загрузить видео</strong><span>Creator Studio и очередь обработки</span></div></Link><Link to="/me?tab=notifications"><Bell /><div><strong>Уведомления</strong><span>{c.notifications ? `${c.notifications} непрочитанных` : 'Всё просмотрено'}</span></div></Link><Link to="/me?tab=favorites"><Heart /><div><strong>Избранное</strong><span>{c.favorites} сохранено</span></div></Link><Link to="/me?tab=history"><History /><div><strong>История</strong><span>{c.history} видео</span></div></Link></div></>;
 }
 
+function notificationTitle(item: any) {
+  const labels: Record<string, string> = {
+    new_video: 'Новое видео',
+    new_follower: 'Новый подписчик',
+    comment: 'Новый комментарий',
+    video_queued: 'Видео в очереди',
+    video_ready: 'Видео готово',
+    processing_warning: 'Проблема обработки',
+    bug_report_created: 'Баг-репорт создан',
+    bug_report_updated: 'Баг-репорт обновлён'
+  };
+  return labels[item.type] || String(item.type || 'Уведомление').replaceAll('_', ' ');
+}
+
 function NotificationsPanel({ onRead }: { onRead: () => void }) {
   const [items, setItems] = useState<any[]>([]);
   const load = () => api('/api/me/notifications').then((r: any) => setItems(r.notifications));
   useEffect(() => { void load(); }, []);
   const readAll = async () => { await api('/api/me/notifications/read', { method: 'POST', body: JSON.stringify({}) }); await load(); onRead(); };
-  return <><SectionTitle icon={<Bell />} title="Уведомления" sub="Ответы, подписки и состояние обработки видео" /><div className="panel-heading"><span>{items.filter(x => !x.read_at).length} непрочитанных</span><button className="secondary" onClick={readAll}><CheckCircle2 />Прочитать всё</button></div><div className="notification-list">{items.length ? items.map(item => <div className={!item.read_at ? 'unread' : ''} key={item.id}><img src={item.actor_avatar || 'https://api.dicebear.com/9.x/thumbs/svg?seed=system'} /><div><strong>{item.type.replaceAll('_', ' ')}</strong><p>{item.message}</p><small>{date(item.created_at)}</small></div>{item.target_type === 'video' && item.target_id && <Link to={`/video/${item.target_id}`}>Открыть</Link>}</div>) : <div className="empty">Уведомлений пока нет.</div>}</div></>;
+  return <><SectionTitle icon={<Bell />} title="Уведомления" sub="Ответы, подписки и состояние обработки видео" /><div className="panel-heading"><span>{items.filter(x => !x.read_at).length} непрочитанных</span><button className="secondary" onClick={readAll}><CheckCircle2 />Прочитать всё</button></div><div className="notification-list">{items.length ? items.map(item => <div className={!item.read_at ? 'unread' : ''} key={item.id}><img src={item.actor_avatar || 'https://api.dicebear.com/9.x/thumbs/svg?seed=system'} /><div><strong>{notificationTitle(item)}</strong><p>{item.message}</p>{item.actor_username && <small className="notification-actor">@{item.actor_username}</small>}<small>{date(item.created_at)}</small></div>{item.target_type === 'video' && item.target_id && <Link to={`/video/${item.target_id}`}>Открыть</Link>}</div>) : <div className="empty">Уведомлений пока нет.</div>}</div></>;
 }
 
 function PlaylistsPanel() {
@@ -1010,11 +1026,13 @@ function BugReportPage() {
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [sending, setSending] = useState(false);
+  const [screenshotPreview, setScreenshotPreview] = useState('');
   const clientContext = useMemo(() => collectBugClientContext(), []);
   const from = params.get('from') || '/';
   const affectedPage = typeof window !== 'undefined' ? `${window.location.origin}${from.startsWith('/') ? from : '/'}` : from;
   const load = () => api('/api/me/bug-reports').then((r: any) => setReports(r.bugs)).catch(() => {});
   useEffect(() => { void load(); }, []);
+  useEffect(() => () => { if (screenshotPreview) URL.revokeObjectURL(screenshotPreview); }, [screenshotPreview]);
 
   const submit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -1022,21 +1040,12 @@ function BugReportPage() {
     const data = new FormData(form);
     setError(''); setSuccess(''); setSending(true);
     try {
-      const result = await api<{ id: string }>('/api/bug-reports', {
-        method: 'POST',
-        body: JSON.stringify({
-          title: data.get('title'),
-          description: data.get('description'),
-          steps: data.get('steps'),
-          expected: data.get('expected'),
-          actual: data.get('actual'),
-          severity: data.get('severity'),
-          pageUrl: data.get('pageUrl'),
-          userAgent: navigator.userAgent,
-          clientContext
-        })
-      });
+      data.set('pageUrl', String(data.get('pageUrl') || affectedPage));
+      data.set('userAgent', navigator.userAgent);
+      data.set('clientContext', JSON.stringify(clientContext));
+      const result = await api<{ id: string }>('/api/bug-reports', { method: 'POST', body: data });
       form.reset();
+      setScreenshotPreview(old => { if (old) URL.revokeObjectURL(old); return ''; });
       setSuccess(`Баг-репорт принят. ID: ${result.id.slice(0, 8)}. Его статус появится справа.`);
       await load();
     } catch (e: any) {
@@ -1062,6 +1071,8 @@ function BugReportPage() {
           <label className="full field">Как повторить<textarea name="steps" rows={5} maxLength={6000} placeholder={'1. Открыть Studio\n2. Выбрать MP4\n3. Нажать «Опубликовать»\n4. Дождаться стадии 360p'} /></label>
           <label className="field">Ожидалось<textarea name="expected" rows={4} maxLength={3000} placeholder="Что должно было произойти" /></label>
           <label className="field">Получилось<textarea name="actual" rows={4} maxLength={3000} placeholder="Что произошло на самом деле" /></label>
+          <label className="full field">Безопасный фрагмент консоли<textarea name="consoleLog" rows={4} maxLength={8000} placeholder="Только сообщение об ошибке. Не вставляй cookie, JWT, ключи или пароли." /></label>
+          <label className="full bug-screenshot-picker"><input className="sr-only" name="screenshot" type="file" accept="image/jpeg,image/png,image/webp" onChange={e => { const file = e.target.files?.[0]; setScreenshotPreview(old => { if (old) URL.revokeObjectURL(old); return file ? URL.createObjectURL(file) : ''; }); }} />{screenshotPreview ? <img src={screenshotPreview} alt="Скриншот бага" /> : <span className="bug-screenshot-icon"><Camera /></span>}<span><strong>{screenshotPreview ? 'Скриншот выбран' : 'Приложить скриншот'}</strong><small>JPEG / PNG / WebP · до 6 МБ</small></span><Paperclip /></label>
           <button className="primary full" disabled={sending}>{sending ? <><LoaderCircle className="spin" />Отправляем…</> : <><Bug />Отправить баг-репорт</>}</button>
         </form>
       </section>
@@ -1071,14 +1082,18 @@ function BugReportPage() {
           <div className="bug-ticket-head"><strong>{report.title}</strong><span className={`severity ${report.severity}`}>{report.severity}</span></div>
           <div className="bug-ticket-meta"><span className={`bug-status ${report.status}`}>{report.status.replace('_', ' ')}</span><small>{date(report.created_at)}</small></div>
           <div className="bug-ticket-device">{bugDeviceSummary(report.client_context)}</div>
-          {report.admin_notes && <p><b>Ответ администрации:</b> {report.admin_notes}</p>}
+          {report.admin_notes && <p><b>Ответ администрации:</b> {report.admin_notes}</p>}{report.fixed_in_version && <p><b>Исправлено в:</b> {report.fixed_in_version}{report.linked_commit ? ` · ${report.linked_commit}` : ''}</p>}
           <details className="bug-ticket-details">
             <summary>Подробнее</summary>
             <div><b>Описание</b><p>{report.description || '—'}</p></div>
             {report.steps && <div><b>Шаги</b><pre>{report.steps}</pre></div>}
             <div className="bug-ticket-columns"><div><b>Ожидалось</b><p>{report.expected || '—'}</p></div><div><b>Получилось</b><p>{report.actual || '—'}</p></div></div>
             {report.page_url && <div><b>Страница</b><code>{report.page_url}</code></div>}
+            {report.screenshot_url && <div><b>Скриншот</b><a className="bug-screenshot-link" href={report.screenshot_url} target="_blank" rel="noreferrer"><SafeThumb src={report.screenshot_url} alt="Скриншот бага" /></a></div>}
+            {report.app_version && <div><b>Версия NekoStream</b><small>{report.app_version}</small></div>}
+            {report.console_log && <div><b>Консоль</b><pre>{report.console_log}</pre></div>}
             <div><b>Окружение</b><small>{report.client_context?.screen || '—'} · viewport {report.client_context?.viewport || '—'} · {report.client_context?.language || '—'} · {report.client_context?.timezone || '—'}</small></div>
+            {report.events?.length > 0 && <div><b>История</b><div className="bug-user-events">{report.events.map((event: any) => <div key={event.id}><strong>{event.actor_name || 'Система'}</strong><span>{event.message || `${event.from_status || '—'} → ${event.to_status || '—'}`}</span><small>{new Date(event.created_at).toLocaleString('ru')}</small></div>)}</div></div>}
           </details>
           <code>#{String(report.id).slice(0, 8)}</code>
         </article>) : <div className="empty">Ты ещё не отправлял баг-репорты.</div>}
@@ -1089,7 +1104,7 @@ function BugReportPage() {
 
 function AdminPage() {
   const [stats, setStats] = useState<any>(null); const [users, setUsers] = useState<any[]>([]); const [logs, setLogs] = useState<any[]>([]); const [jobs, setJobs] = useState<any[]>([]); const [categories, setCategories] = useState<any[]>([]); const [bugs, setBugs] = useState<any[]>([]); const [newCategory, setNewCategory] = useState('');
-  const [selectedBug, setSelectedBug] = useState<any>(null); const [bugStatus, setBugStatus] = useState('open'); const [bugNotes, setBugNotes] = useState(''); const [bugSaving, setBugSaving] = useState(false);
+  const [selectedBug, setSelectedBug] = useState<any>(null); const [bugEvents, setBugEvents] = useState<any[]>([]); const [bugStatus, setBugStatus] = useState('open'); const [bugNotes, setBugNotes] = useState(''); const [bugFixedVersion, setBugFixedVersion] = useState(''); const [bugCommit, setBugCommit] = useState(''); const [bugSaving, setBugSaving] = useState(false);
   const load = () => Promise.all([api('/api/admin/dashboard'), api('/api/admin/users'), api('/api/admin/audit'), api('/api/admin/processing'), api('/api/admin/categories'), api('/api/admin/bugs')]).then(([a, b, c, d, e, f]: any) => { setStats(a); setUsers(b.users); setLogs(c.logs); setJobs(d.jobs); setCategories(e.categories); setBugs(f.bugs); });
   useEffect(() => { void load(); }, []);
   const role = async (id: string, value: string) => { await api(`/api/admin/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role: value }) }); await load(); };
@@ -1099,16 +1114,16 @@ function AdminPage() {
   const toggleCategory = async (category: any) => { await api(`/api/admin/categories/${category.id}`, { method: 'PATCH', body: JSON.stringify({ name: category.name, description: category.description || '', active: !category.active }) }); await load(); };
   const openBug = async (id: string) => {
     const result = await api<any>(`/api/admin/bugs/${id}`);
-    setSelectedBug(result.bug); setBugStatus(result.bug.status); setBugNotes(result.bug.admin_notes || '');
+    setSelectedBug(result.bug); setBugEvents(result.events || []); setBugStatus(result.bug.status); setBugNotes(result.bug.admin_notes || ''); setBugFixedVersion(result.bug.fixed_in_version || ''); setBugCommit(result.bug.linked_commit || '');
   };
   const saveBug = async () => {
     if (!selectedBug) return;
     setBugSaving(true);
     try {
-      await api(`/api/admin/bugs/${selectedBug.id}`, { method: 'PATCH', body: JSON.stringify({ status: bugStatus, notes: bugNotes }) });
+      await api(`/api/admin/bugs/${selectedBug.id}`, { method: 'PATCH', body: JSON.stringify({ status: bugStatus, notes: bugNotes, fixedInVersion: bugFixedVersion, linkedCommit: bugCommit }) });
       await load();
       const refreshed = await api<any>(`/api/admin/bugs/${selectedBug.id}`);
-      setSelectedBug(refreshed.bug); setBugStatus(refreshed.bug.status); setBugNotes(refreshed.bug.admin_notes || '');
+      setSelectedBug(refreshed.bug); setBugEvents(refreshed.events || []); setBugStatus(refreshed.bug.status); setBugNotes(refreshed.bug.admin_notes || ''); setBugFixedVersion(refreshed.bug.fixed_in_version || ''); setBugCommit(refreshed.bug.linked_commit || '');
     } finally { setBugSaving(false); }
   };
   return <div className="page"><SectionTitle icon={<Crown />} title="Администрация" sub="Права, баг-репорты, очередь обработки, категории и аудит." />{stats && <div className="stat-grid"><Stat n={stats.users} label="Пользователи" /><Stat n={stats.videos} label="Видео" /><Stat n={stats.views} label="Просмотры" /><Stat n={stats.reports} label="Жалобы" /><Stat n={stats.bugs} label="Баги" /><Stat n={stats.queued} label="В очереди" /><Stat n={stats.processing} label="Кодируется" /></div>}
@@ -1127,14 +1142,17 @@ function AdminPage() {
           <div><span>Platform / язык</span><strong>{selectedBug.client_context?.platform || '—'} / {selectedBug.client_context?.language || '—'}</strong></div>
           <div><span>Часовой пояс</span><strong>{selectedBug.client_context?.timezone || '—'}</strong></div>
           <div><span>Создан</span><strong>{date(selectedBug.created_at)}</strong></div>
-          <div><span>Обновлён</span><strong>{date(selectedBug.updated_at)}</strong></div>
+          <div><span>Обновлён</span><strong>{date(selectedBug.updated_at)}</strong></div><div><span>Версия</span><strong>{selectedBug.app_version || '—'}</strong></div>
         </div>
         <div className="bug-detail-block"><h3>Что произошло</h3><p>{selectedBug.description || '—'}</p></div>
         <div className="bug-detail-block"><h3>Как повторить</h3><pre>{selectedBug.steps || 'Шаги не указаны'}</pre></div>
         <div className="bug-detail-columns"><div className="bug-detail-block"><h3>Ожидалось</h3><p>{selectedBug.expected || '—'}</p></div><div className="bug-detail-block"><h3>Получилось</h3><p>{selectedBug.actual || '—'}</p></div></div>
         <div className="bug-detail-block"><h3>Страница</h3><code className="bug-long-code">{selectedBug.page_url || '—'}</code></div>
+        {selectedBug.screenshot_url && <div className="bug-detail-block"><h3>Скриншот</h3><a className="bug-admin-screenshot" href={selectedBug.screenshot_url} target="_blank" rel="noreferrer"><SafeThumb src={selectedBug.screenshot_url} alt="Скриншот бага" /></a></div>}
+        {selectedBug.console_log && <div className="bug-detail-block"><h3>Консоль</h3><pre className="bug-console-log">{selectedBug.console_log}</pre></div>}
+        {bugEvents.length > 0 && <div className="bug-detail-block"><h3>История</h3><div className="bug-event-list">{bugEvents.map(event => <div key={event.id}><span /> <div><strong>{event.actor_name || 'Система'}{event.actor_username ? ` (@${event.actor_username})` : ''}</strong><p>{event.message || `${event.from_status || '—'} → ${event.to_status || '—'}`}</p><small>{new Date(event.created_at).toLocaleString('ru')}</small></div></div>)}</div></div>}
         <details className="bug-technical"><summary>Технические данные</summary><div><b>User-Agent</b><code className="bug-long-code">{selectedBug.user_agent || '—'}</code></div></details>
-        <div className="bug-admin-editor"><label>Статус<select value={bugStatus} onChange={e => setBugStatus(e.target.value)}><option value="open">open</option><option value="triaged">triaged</option><option value="in_progress">in progress</option><option value="resolved">resolved</option><option value="closed">closed</option></select></label><label className="full">Ответ / заметка для пользователя<textarea rows={5} value={bugNotes} onChange={e => setBugNotes(e.target.value)} maxLength={4000} placeholder="Что проверили, что исправили или какие данные ещё нужны" /></label></div>
+        <div className="bug-admin-editor"><label>Статус<select value={bugStatus} onChange={e => setBugStatus(e.target.value)}><option value="open">open</option><option value="triaged">triaged</option><option value="in_progress">in progress</option><option value="resolved">resolved</option><option value="closed">closed</option></select></label><label>Исправлено в версии<input value={bugFixedVersion} onChange={e => setBugFixedVersion(e.target.value)} maxLength={32} placeholder="6.2.3" /></label><label>Commit<input value={bugCommit} onChange={e => setBugCommit(e.target.value)} maxLength={80} placeholder="abc1234 или URL" /></label><label className="full">Ответ / заметка для пользователя<textarea rows={5} value={bugNotes} onChange={e => setBugNotes(e.target.value)} maxLength={4000} placeholder="Что проверили, что исправили или какие данные ещё нужны" /></label></div>
         <div className="bug-detail-actions"><button onClick={() => setSelectedBug(null)}>Закрыть</button><button className="primary" disabled={bugSaving} onClick={() => void saveBug()}>{bugSaving ? <><LoaderCircle className="spin" />Сохраняем…</> : <><Save />Сохранить</>}</button></div>
       </section>
     </div>}

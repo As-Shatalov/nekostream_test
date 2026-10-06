@@ -273,6 +273,11 @@ CREATE TABLE IF NOT EXISTS bug_reports (
   page_url TEXT NOT NULL DEFAULT '',
   user_agent TEXT NOT NULL DEFAULT '',
   client_context TEXT NOT NULL DEFAULT '{}',
+  screenshot_url TEXT NOT NULL DEFAULT '',
+  console_log TEXT NOT NULL DEFAULT '',
+  app_version TEXT NOT NULL DEFAULT '',
+  fixed_in_version TEXT NOT NULL DEFAULT '',
+  linked_commit TEXT NOT NULL DEFAULT '',
   status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','triaged','in_progress','resolved','closed')),
   admin_notes TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
@@ -280,6 +285,19 @@ CREATE TABLE IF NOT EXISTS bug_reports (
 );
 CREATE INDEX IF NOT EXISTS idx_bug_reports_status ON bug_reports(status,severity,created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_bug_reports_reporter ON bug_reports(reporter_id,created_at DESC);
+
+
+CREATE TABLE IF NOT EXISTS bug_report_events (
+  id TEXT PRIMARY KEY,
+  bug_report_id TEXT NOT NULL REFERENCES bug_reports(id) ON DELETE CASCADE,
+  actor_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+  event_type TEXT NOT NULL,
+  from_status TEXT NOT NULL DEFAULT '',
+  to_status TEXT NOT NULL DEFAULT '',
+  message TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_bug_report_events_bug ON bug_report_events(bug_report_id,created_at ASC);
 
 CREATE TABLE IF NOT EXISTS reports (
   id TEXT PRIMARY KEY,
@@ -356,6 +374,11 @@ addColumn('notifications', 'actor_id TEXT');
 addColumn('notifications', 'target_type TEXT');
 addColumn('notifications', 'target_id TEXT');
 addColumn('bug_reports', "client_context TEXT NOT NULL DEFAULT '{}'");
+addColumn('bug_reports', "screenshot_url TEXT NOT NULL DEFAULT ''");
+addColumn('bug_reports', "console_log TEXT NOT NULL DEFAULT ''");
+addColumn('bug_reports', "app_version TEXT NOT NULL DEFAULT ''");
+addColumn('bug_reports', "fixed_in_version TEXT NOT NULL DEFAULT ''");
+addColumn('bug_reports', "linked_commit TEXT NOT NULL DEFAULT ''");
 
 addColumn('video_views', "viewer_key TEXT NOT NULL DEFAULT ''");
 addColumn('video_views', "current_position REAL NOT NULL DEFAULT 0");
