@@ -72,6 +72,55 @@ async function probe(path: string): Promise<Probe> {
   return { width, height, duration, fps }; 
 }
 
+
+function thumbnailNeedsGeneration(video: any) {
+  const value = String(video.thumbnail_url || '').trim();
+  if (!value || value === '/video-placeholder.svg' || value.startsWith('https://picsum.photos/')) return true;
+
+  if (value.startsWith('/uploads/')) {
+    return !existsSync(join(uploadsDir, basename(value)));
+  }
+
+  if (value.startsWith(`/media/${video.id}/`)) {
+    return !existsSync(join(mediaDir, video.id, basename(value)));
+  }
+
+  // User-provided remote thumbnails are preserved. The client has its own
+  // local fallback if that remote host later becomes unavailable.
+  return false;
+}
+
+async function ensureVideoPoster(video: any, inputPath: string, probeInfo: Probe, videoDir: string) {
+  if (!thumbnailNeedsGeneration(video)) return;
+
+  const posterPath = join(videoDir, 'poster.jpg');
+  const seekSeconds = probeInfo.duration > 2
+    ? Math.min(Math.max(1, probeInfo.duration * 0.1), probeInfo.duration - 0.25)
+    : 0;
+
+  try {
+    await run(ffmpeg, [
+      '-hide_banner', '-loglevel', 'error',
+      '-ss', seekSeconds.toFixed(3),
+      '-i', inputPath,
+      '-map', '0:v:0',
+      '-frames:v', '1',
+      '-an', '-sn', '-dn',
+      '-q:v', '3',
+      '-y', posterPath
+    ]);
+
+    if (!existsSync(posterPath)) throw new Error('FFmpeg не создал poster.jpg');
+
+    db.prepare('UPDATE videos SET thumbnail_url=?,updated_at=? WHERE id=?')
+      .run(`/media/${video.id}/poster.jpg`, now(), video.id);
+  } catch (error) {
+    // A poster is useful UX, but it must not make an otherwise valid video fail
+    // transcoding. The frontend will use /video-placeholder.svg as a fallback.
+    console.warn(`[transcoder] Не удалось создать обложку для video ${video.id}:`, error);
+  }
+}
+
 function normalizeProgress(value: unknown, fallback = 0) {
   const numeric = typeof value === 'number' ? value : Number(value);
   if (!Number.isFinite(numeric)) return Math.max(0, Math.min(100, Math.round(fallback)));
@@ -258,6 +307,8 @@ async function processJob(job: Job, workerId: string) {
   rmSync(videoDir, { recursive: true, force: true });
   mkdirSync(videoDir, { recursive: true });
   db.prepare('DELETE FROM video_variants WHERE video_id=?').run(video.id);
+
+  await ensureVideoPoster(video, inputPath, info, videoDir);
 
   const variants = selectPresets(info);
   for (let i = 0; i < variants.length; i++) await transcodeVariant(job, inputPath, info, variants[i], i, variants.length);

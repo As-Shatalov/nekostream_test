@@ -243,13 +243,28 @@ function Shell() {
 
 function PageLoader() { return <div className="page-center"><div className="loader" /><span>Загрузка…</span></div>; }
 function ErrorBox({ message }: { message: string }) { return <div className="error-box">{message}</div>; }
+const VIDEO_PLACEHOLDER = '/video-placeholder.svg';
+function SafeThumb({ src, alt = '', className, loading = 'lazy' }: { src?: string | null; alt?: string; className?: string; loading?: 'eager' | 'lazy' }) {
+  return <img
+    src={src || VIDEO_PLACEHOLDER}
+    alt={alt}
+    className={className}
+    loading={loading}
+    onError={event => {
+      const img = event.currentTarget;
+      if (img.dataset.fallbackApplied === '1') return;
+      img.dataset.fallbackApplied = '1';
+      img.src = VIDEO_PLACEHOLDER;
+    }}
+  />;
+}
 function SectionTitle({ icon, title, sub, more }: { icon?: ReactNode; title: string; sub?: string; more?: string }) {
   return <div className="section-title"><div><h2>{icon}{title}</h2>{sub && <p>{sub}</p>}</div>{more && <Link to={more}>Смотреть всё →</Link>}</div>;
 }
 
 function VideoCard({ v, rank }: { v: VideoT; rank?: number }) {
   return <Link to={`/video/${v.id}`} className="video-card">
-    <div className="thumb-wrap">{rank && <span className={`rank r${rank}`}>{rank}</span>}<img src={v.thumbnail_url} loading="lazy" /><span className="duration">{v.category}</span><span className="play-hover"><Play /></span></div>
+    <div className="thumb-wrap">{rank && <span className={`rank r${rank}`}>{rank}</span>}<SafeThumb src={v.thumbnail_url} alt={`Обложка: ${v.title}`} /><span className="duration">{v.category}</span><span className="play-hover"><Play /></span></div>
     <div className="video-meta"><img className="avatar" src={v.creator_avatar || `https://api.dicebear.com/9.x/thumbs/svg?seed=${v.username}`} /><div><h3>{v.title}</h3><p>{v.creator_name}</p><div className="metrics"><span><Eye />{fmt(v.views)}</span><span><MessageCircle />{fmt(v.comments_count)}</span><span>{date(v.published_at)}</span></div>{v.tags && v.tags.length > 0 && <div className="mini-tags">{v.tags.slice(0, 3).map(tag => <span key={tag.name}>#{tag.name}</span>)}</div>}{v.why_recommended && <small className="why">{v.why_recommended}</small>}</div></div>
   </Link>;
 }
@@ -274,10 +289,10 @@ function HomePage() {
   return <div className="page home-page">{error && <ErrorBox message={error} />}
     <section className="hero-grid">
       <div className="hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(5,16,40,.92),rgba(5,16,40,.2)),url(${hero?.thumbnail_url || 'https://picsum.photos/seed/nekoh/1600/800'})` }}><div><span className="eyebrow">РЕКОМЕНДУЕМ СЕГОДНЯ</span><h1>{hero?.title || 'NekoStream'}</h1><p>{hero?.description || 'Видео, стримы и авторы в одном живом пространстве.'}</p>{hero && <Link className="primary" to={`/video/${hero.id}`}><Play />Смотреть</Link>}</div></div>
-      <div className="ranking"><div className="ranking-head"><span>🔥 Топ недели</span><Link to="/top">Все</Link></div>{top.slice(0, 5).map((v, i) => <Link to={`/video/${v.id}`} key={v.id}><b>{i + 1}</b><img src={v.thumbnail_url} /><div><strong>{v.title}</strong><span>{fmt(v.views)} просмотров</span></div></Link>)}</div>
+      <div className="ranking"><div className="ranking-head"><span>🔥 Топ недели</span><Link to="/top">Все</Link></div>{top.slice(0, 5).map((v, i) => <Link to={`/video/${v.id}`} key={v.id}><b>{i + 1}</b><SafeThumb src={v.thumbnail_url} alt={`Обложка: ${v.title}`} /><div><strong>{v.title}</strong><span>{fmt(v.views)} просмотров</span></div></Link>)}</div>
     </section>
     <div className="category-row">{['Все', ...categories].map(c => <button key={c} className={category === c ? 'on' : ''} onClick={() => setCategory(c)}>{c}</button>)}</div>
-    {streams.length > 0 && <section><SectionTitle icon={<Radio />} title="Сейчас в эфире" sub="Живые стримы прямо сейчас" more="/live" /><div className="live-strip">{streams.map(s => <Link className="live-card" to={`/stream/${s.id}`} key={s.id}><div><img src={s.thumbnail_url} /><span className="live-badge">LIVE</span><span className="viewers"><Eye />{fmt(s.viewer_count)}</span></div><strong>{s.title}</strong><small>{s.creator_name} · {s.category}</small></Link>)}</div></section>}
+    {streams.length > 0 && <section><SectionTitle icon={<Radio />} title="Сейчас в эфире" sub="Живые стримы прямо сейчас" more="/live" /><div className="live-strip">{streams.map(s => <Link className="live-card" to={`/stream/${s.id}`} key={s.id}><div><SafeThumb src={s.thumbnail_url} alt={`Обложка стрима: ${s.title}`} /><span className="live-badge">LIVE</span><span className="viewers"><Eye />{fmt(s.viewer_count)}</span></div><strong>{s.title}</strong><small>{s.creator_name} · {s.category}</small></Link>)}</div></section>}
     <section><SectionTitle icon={<Sparkles />} title="Для тебя" sub="Смешиваем свежесть, интересы и активность зрителей" /><VideoGrid videos={videos} /></section>
   </div>;
 }
@@ -294,11 +309,13 @@ function VideoPlayer({
   url,
   videoId,
   variants = [],
+  poster,
   onViewCounted
 }: {
   url: string;
   videoId?: string;
   variants?: Array<{ height: number; bitrate: number }>;
+  poster?: string;
   onViewCounted?: (publicViews: number) => void;
 }) {
   const ref = useRef<HTMLVideoElement>(null);
@@ -423,6 +440,7 @@ function VideoPlayer({
     <video
       ref={ref}
       className="player"
+      poster={poster || VIDEO_PLACEHOLDER}
       controls
       playsInline
       onPlay={() => { lastMediaTime.current = ref.current?.currentTime ?? null; }}
@@ -496,6 +514,7 @@ function VideoPage() {
       url={v.video_url}
       videoId={v.id}
       variants={data.variants || []}
+      poster={v.thumbnail_url}
       onViewCounted={publicViews => setData((current: any) => current ? { ...current, video: { ...current.video, views: publicViews } } : current)}
     />
     <h1 className="video-title">{v.title}</h1>
@@ -526,7 +545,7 @@ function VideoPage() {
 function LivePage() {
   const [streams, setStreams] = useState<any[]>([]);
   useEffect(() => { api('/api/streams').then((r: any) => setStreams(r.streams)); }, []);
-  return <div className="page"><SectionTitle icon={<Radio />} title="Стримы" sub="Прямые эфиры и запланированные трансляции" /><div className="live-grid">{streams.map(s => <Link to={`/stream/${s.id}`} className="live-card big" key={s.id}><div><img src={s.thumbnail_url} />{s.status === 'live' && <span className="live-badge">LIVE</span>}<span className="viewers"><Eye />{fmt(s.viewer_count)}</span></div><strong>{s.title}</strong><small>{s.creator_name} · {s.category} · {s.status === 'upcoming' ? 'скоро' : s.status}</small></Link>)}</div></div>;
+  return <div className="page"><SectionTitle icon={<Radio />} title="Стримы" sub="Прямые эфиры и запланированные трансляции" /><div className="live-grid">{streams.map(s => <Link to={`/stream/${s.id}`} className="live-card big" key={s.id}><div><SafeThumb src={s.thumbnail_url} alt={`Обложка стрима: ${s.title}`} />{s.status === 'live' && <span className="live-badge">LIVE</span>}<span className="viewers"><Eye />{fmt(s.viewer_count)}</span></div><strong>{s.title}</strong><small>{s.creator_name} · {s.category} · {s.status === 'upcoming' ? 'скоро' : s.status}</small></Link>)}</div></div>;
 }
 function StreamPage() {
   const { id } = useParams(); const { user } = useAuth(); const [data, setData] = useState<any>(null); const [text, setText] = useState('');
@@ -814,14 +833,14 @@ function StudioPage() {
           <label className="field">Видимость<select name="visibility" disabled={isBusy}><option value="public">Публичное</option><option value="unlisted">По ссылке</option><option value="private">Приватное</option></select></label>
           <label className="full field">Теги <small>до 12, через запятую</small><div className="tag-input-wrap"><Tag /><input value={tags} onChange={e => setTags(e.target.value)} disabled={isBusy} placeholder={`${defaultTag}, gaming, guide`} /></div></label>
           <label className="full field">Описание<textarea name="description" rows={5} maxLength={10000} disabled={isBusy} placeholder="О чём видео, ссылки, таймкоды…" /></label>
-          <label className="full thumbnail-picker"><input className="sr-only" name="thumbnail" type="file" accept="image/jpeg,image/png,image/webp" disabled={isBusy} onChange={e => chooseThumbnail(e.target.files?.[0])} />{thumbnailPreview ? <img src={thumbnailPreview} alt="Предпросмотр обложки" /> : <div className="thumb-placeholder"><ImageIcon /><span>Добавить обложку</span><small>JPG / PNG / WebP · до 15 МБ</small></div>}<div><strong>{thumbnailPreview ? 'Обложка выбрана' : 'Обложка'}</strong><span>{thumbnailPreview ? 'Нажми, чтобы заменить' : 'Без неё пока используется временная демо-обложка'}</span></div></label>
+          <label className="full thumbnail-picker"><input className="sr-only" name="thumbnail" type="file" accept="image/jpeg,image/png,image/webp" disabled={isBusy} onChange={e => chooseThumbnail(e.target.files?.[0])} />{thumbnailPreview ? <img src={thumbnailPreview} alt="Предпросмотр обложки" /> : <div className="thumb-placeholder"><ImageIcon /><span>Добавить обложку</span><small>JPG / PNG / WebP · до 15 МБ</small></div>}<div><strong>{thumbnailPreview ? 'Обложка выбрана' : 'Обложка'}</strong><span>{thumbnailPreview ? 'Нажми, чтобы заменить' : 'Без неё NekoStream автоматически возьмёт кадр из видео после обработки'}</span></div></label>
           {(phase !== 'idle' || videoMeta || remoteUrl) && <div className="full upload-monitor"><div className="monitor-head"><div><strong>{phaseTitle}</strong><span>{phase === 'uploading' ? `${progress}%` : phase === 'queued' || phase === 'success' ? '100%' : 'Подготовка'}</span></div>{(phase === 'uploading' || phase === 'queued' || phase === 'success') && <div className="progress-track"><span style={{ width: `${phase === 'queued' || phase === 'success' ? 100 : progress}%` }} /></div>}</div>{phase === 'uploading' && <div className="transfer-stats"><span>{bytes(loadedBytes)} / {bytes(totalBytes)}</span><span>{speed > 0 ? `${bytes(speed)}/с` : 'Считаем скорость…'}</span><span>{eta > 0 ? `Осталось ≈ ${clock(eta)}` : 'Оцениваем время…'}</span></div>}<div className="upload-steps">{step('Проверка', stepState(1))}{step('Передача', stepState(2))}{step('Очередь', stepState(3))}{step('Обработка', stepState(4))}</div></div>}
           <button className="primary full publish-button" disabled={isBusy}>{phase === 'checking' ? <><LoaderCircle className="spin" />Проверяем файл</> : phase === 'uploading' ? <><LoaderCircle className="spin" />Загружаем {progress}%</> : <><Upload />Передать видео</>}</button>
         </form>
       </section>
       <section className="panel studio-videos-panel">
         <div className="panel-heading"><div><h2>Мои видео</h2><p>{videos.length ? `${videos.length} видео · обработка обновляется автоматически` : 'После загрузки видео появится здесь'}</p></div><button className="icon-btn" onClick={() => load()}><RefreshCw /></button></div>
-        <div className="studio-list modern-list">{videos.length ? videos.map(v => <div className={latestId === v.id ? 'studio-video-row just-uploaded' : 'studio-video-row'} key={v.id}><Link to={v.status === 'published' ? `/video/${v.id}` : '#'}><img src={v.thumbnail_url} /></Link><div className="studio-video-copy"><strong>{v.title}</strong><span>{fmt(v.views)} просмотров · {v.category}</span><div className="studio-video-badges"><em className={`video-status ${v.status || 'published'}`}>{v.status === 'processing' ? 'Обработка' : v.status === 'blocked' ? 'Заблокировано' : v.status === 'draft' ? 'Черновик' : 'Готово'}</em><em>{stageLabel(v.processing_stage || v.job?.stage)}</em>{v.queuePosition && <em>очередь #{v.queuePosition}</em>}{latestId === v.id && <em className="new-badge">только что</em>}</div>{(v.status === 'processing' || v.job?.status === 'processing' || v.job?.status === 'queued') && <div className="job-progress"><div><span>{stageLabel(v.job?.stage || v.processing_stage)}</span><b>{v.job?.progress ?? v.processing_progress ?? 0}%</b></div><div className="progress-track"><span style={{ width: `${v.job?.progress ?? v.processing_progress ?? 0}%` }} /></div></div>}{v.processing_error && <small className="processing-warning">{v.processing_error}</small>}<div className="studio-row-actions">{v.status === 'published' && <Link to={`/video/${v.id}`}>Смотреть</Link>}{v.status === 'published' && <Link to={`/studio/videos/${v.id}/analytics`}><BarChart3 />Статистика</Link>}{v.status === 'published' && v.video_url?.startsWith('/uploads/') && <button onClick={() => reprocess(v)}><RefreshCw />Создать качества</button>}<button onClick={() => setEditing(v)}><Edit3 />Метаданные</button></div></div></div>) : <div className="studio-empty"><Video /><strong>Пока ни одного видео</strong><span>Выбери файл слева. После передачи увидишь очередь и ход обработки.</span></div>}</div>
+        <div className="studio-list modern-list">{videos.length ? videos.map(v => <div className={latestId === v.id ? 'studio-video-row just-uploaded' : 'studio-video-row'} key={v.id}><Link to={v.status === 'published' ? `/video/${v.id}` : '#'}><SafeThumb src={v.thumbnail_url} alt={`Обложка: ${v.title}`} /></Link><div className="studio-video-copy"><strong>{v.title}</strong><span>{fmt(v.views)} просмотров · {v.category}</span><div className="studio-video-badges"><em className={`video-status ${v.status || 'published'}`}>{v.status === 'processing' ? 'Обработка' : v.status === 'blocked' ? 'Заблокировано' : v.status === 'draft' ? 'Черновик' : 'Готово'}</em><em>{stageLabel(v.processing_stage || v.job?.stage)}</em>{v.queuePosition && <em>очередь #{v.queuePosition}</em>}{latestId === v.id && <em className="new-badge">только что</em>}</div>{(v.status === 'processing' || v.job?.status === 'processing' || v.job?.status === 'queued') && <div className="job-progress"><div><span>{stageLabel(v.job?.stage || v.processing_stage)}</span><b>{v.job?.progress ?? v.processing_progress ?? 0}%</b></div><div className="progress-track"><span style={{ width: `${v.job?.progress ?? v.processing_progress ?? 0}%` }} /></div></div>}{v.processing_error && <small className="processing-warning">{v.processing_error}</small>}<div className="studio-row-actions">{v.status === 'published' && <Link to={`/video/${v.id}`}>Смотреть</Link>}{v.status === 'published' && <Link to={`/studio/videos/${v.id}/analytics`}><BarChart3 />Статистика</Link>}{v.status === 'published' && v.original_video_url?.startsWith('/uploads/') && <button onClick={() => reprocess(v)}><RefreshCw />Пересобрать качества/обложку</button>}<button onClick={() => setEditing(v)}><Edit3 />Метаданные</button></div></div></div>) : <div className="studio-empty"><Video /><strong>Пока ни одного видео</strong><span>Выбери файл слева. После передачи увидишь очередь и ход обработки.</span></div>}</div>
       </section>
     </div>
     {editing && <StudioEditModal video={editing} categories={categories} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await load(); }} />}

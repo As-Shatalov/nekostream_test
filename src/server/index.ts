@@ -869,7 +869,7 @@ app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota,
         original_video_url,hls_master_url,processing_progress,processing_stage,updated_at
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         id, user.id, cleanText(data.title, 140), cleanText(data.description), sourceUrl,
-        thumb ? `/uploads/${thumb.filename}` : `https://picsum.photos/seed/${id}/1280/720`,
+        thumb ? `/uploads/${thumb.filename}` : '/video-placeholder.svg',
         category, data.visibility, local ? 'processing' : 'published', t, t,
         sourceUrl, '', local ? 0 : 100, local ? 'queued' : 'source-only', t
       );
