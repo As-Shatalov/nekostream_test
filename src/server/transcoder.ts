@@ -317,16 +317,23 @@ async function processJob(job: Job, workerId: string) {
   createMaster(video.id, info, variants);
   const masterUrl = `/media/${video.id}/master.m3u8`;
   const finished = now();
-  db.prepare(`UPDATE videos SET video_url=?,hls_master_url=?,status='published',processing_stage='ready',processing_progress=100,processing_error=NULL,published_at=?,updated_at=? WHERE id=?`)
-    .run(masterUrl, masterUrl, finished, finished, video.id);
+  const moderation = db.prepare('SELECT moderation_state FROM videos WHERE id=?').get(video.id) as any;
+  const moderationState = String(moderation?.moderation_state || 'active');
+  const finalStatus = moderationState === 'removed' ? 'blocked' : 'published';
+  db.prepare(`UPDATE videos SET video_url=?,hls_master_url=?,status=?,processing_stage='ready',processing_progress=100,processing_error=NULL,published_at=?,updated_at=? WHERE id=?`)
+    .run(masterUrl, masterUrl, finalStatus, finished, finished, video.id);
   db.prepare(`UPDATE processing_jobs SET status='completed',stage='ready',progress=100,worker_id=?,completed_at=?,error=NULL WHERE id=?`)
     .run(workerId, finished, job.id);
-  notify(video.creator_id, 'video_ready', `Видео «${video.title}» обработано и доступно в нескольких качествах.`, { targetType: 'video', targetId: video.id });
-  const creator = db.prepare('SELECT username,display_name FROM users WHERE id=?').get(video.creator_id) as any;
-  const followers = db.prepare('SELECT follower_id FROM follows WHERE creator_id=?').all(video.creator_id) as Array<{ follower_id: string }>;
-  for (const follower of followers) {
-    const author = creator ? `${creator.display_name} (@${creator.username})` : 'Автор';
-    notify(follower.follower_id, 'new_video', `${author} выпустил «${video.title}».`, { actorId: video.creator_id, targetType: 'video', targetId: video.id });
+
+  // Restricted/removed videos finish processing quietly but are not announced as public releases.
+  if (moderationState === 'active') {
+    notify(video.creator_id, 'video_ready', `Видео «${video.title}» обработано и доступно в нескольких качествах.`, { targetType: 'video', targetId: video.id });
+    const creator = db.prepare('SELECT username,display_name FROM users WHERE id=?').get(video.creator_id) as any;
+    const followers = db.prepare('SELECT follower_id FROM follows WHERE creator_id=?').all(video.creator_id) as Array<{ follower_id: string }>;
+    for (const follower of followers) {
+      const author = creator ? `${creator.display_name} (@${creator.username})` : 'Автор';
+      notify(follower.follower_id, 'new_video', `${author} выпустил «${video.title}».`, { actorId: video.creator_id, targetType: 'video', targetId: video.id });
+    }
   }
 }
 

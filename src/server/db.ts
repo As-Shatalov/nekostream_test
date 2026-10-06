@@ -53,7 +53,13 @@ CREATE TABLE IF NOT EXISTS videos (
   processing_error TEXT,
   source_width INTEGER,
   source_height INTEGER,
-  updated_at TEXT
+  updated_at TEXT,
+  moderation_state TEXT NOT NULL DEFAULT 'active' CHECK(moderation_state IN ('active','restricted','removed')),
+  moderation_reason TEXT NOT NULL DEFAULT '',
+  moderated_by TEXT,
+  moderated_at TEXT,
+  pre_moderation_status TEXT NOT NULL DEFAULT '',
+  pre_moderation_visibility TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_videos_pub ON videos(status, visibility, published_at DESC);
 CREATE INDEX IF NOT EXISTS idx_videos_creator ON videos(creator_id, published_at DESC);
@@ -401,6 +407,12 @@ addColumn('videos', "processing_error TEXT");
 addColumn('videos', "source_width INTEGER");
 addColumn('videos', "source_height INTEGER");
 addColumn('videos', "updated_at TEXT");
+addColumn('videos', "moderation_state TEXT NOT NULL DEFAULT 'active'");
+addColumn('videos', "moderation_reason TEXT NOT NULL DEFAULT ''");
+addColumn('videos', "moderated_by TEXT");
+addColumn('videos', "moderated_at TEXT");
+addColumn('videos', "pre_moderation_status TEXT NOT NULL DEFAULT ''");
+addColumn('videos', "pre_moderation_visibility TEXT NOT NULL DEFAULT ''");
 addColumn('notifications', 'actor_id TEXT');
 addColumn('notifications', 'target_type TEXT');
 addColumn('notifications', 'target_id TEXT');

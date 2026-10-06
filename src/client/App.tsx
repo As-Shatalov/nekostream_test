@@ -49,6 +49,7 @@ import {
   Mail,
   Menu,
   MessageCircle,
+  MoreHorizontal,
   Moon,
   Paperclip,
   Play,
@@ -64,6 +65,10 @@ import {
   Tag,
   ThumbsDown,
   ThumbsUp,
+  Trash2,
+  RotateCcw,
+  EyeOff,
+  Copy,
   Upload,
   User as UserIcon,
   UserPlus,
@@ -114,6 +119,9 @@ type VideoT = {
   processing_stage?: string;
   processing_error?: string | null;
   followers?: number;
+  moderation_state?: 'active' | 'restricted' | 'removed';
+  moderation_reason?: string;
+  moderated_at?: string | null;
   queuePosition?: number | null;
   job?: any;
 };
@@ -601,6 +609,8 @@ function VideoPage() {
 
   const v = data.video;
   const isOwner = !!user && user.id === v.creator_id;
+  const canModerate = !!user && (user.role === 'moderator' || user.role === 'admin');
+  const moderationState = v.moderation_state || 'active';
 
   const toggleVideoReaction = async (target: 'like' | 'dislike') => {
     if (!user) return location.assign('/auth');
@@ -678,6 +688,31 @@ function VideoPage() {
       setData(previous);
       setError(e.message);
     }
+  };
+
+  const reportVideo = async () => {
+    if (!user) return location.assign('/auth');
+    const reason = prompt('Причина жалобы?')?.trim() || '';
+    if (!reason) return;
+    try {
+      await api('/api/reports', { method: 'POST', body: JSON.stringify({ targetType: 'video', targetId: v.id, reason }) });
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const moderateVideo = async (action: 'restrict' | 'remove' | 'restore') => {
+    if (!canModerate) return;
+    if (action === 'remove' && !confirm('Удалить видео с платформы? Оно исчезнет из публичных лент, но staff сможет восстановить его позже.')) return;
+    const reason = action === 'restore' ? '' : (prompt(action === 'restrict' ? 'Причина ограничения:' : 'Причина удаления:')?.trim() || '');
+    if (action !== 'restore' && !reason) return;
+    try {
+      const result: any = await api(`/api/mod/videos/${v.id}`, { method: 'PATCH', body: JSON.stringify({ action, reason }) });
+      setData((current: any) => current ? { ...current, video: result.video } : current);
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const copyVideoLink = async () => {
+    try { await navigator.clipboard.writeText(window.location.href); }
+    catch { /* Clipboard может быть недоступен в старом браузере. */ }
   };
 
   const addCommentToState = (comment: CommentT) => {
@@ -759,7 +794,7 @@ function VideoPage() {
       onViewCounted={publicViews => setData((current: any) => current ? { ...current, video: { ...current.video, views: publicViews } } : current)}
     />
     <h1 className="video-title">{v.title}</h1>
-    <div className="watch-stats"><span><Eye />{fmt(v.views)} просмотров</span><span>{date(v.published_at)}</span><span className="tag">{v.category}</span></div>
+    <div className="watch-stats"><span><Eye />{fmt(v.views)} просмотров</span><span>{date(v.published_at)}</span><span className="tag">{v.category}</span>{moderationState !== 'active' && <span className={`moderation-chip ${moderationState}`}>{moderationState === 'removed' ? 'Удалено модерацией' : 'Ограничено модерацией'}</span>}</div>
     {v.tags?.length > 0 && <div className="video-tags">{v.tags.map((tag: TagT) => <Link key={tag.name} to={`/search?q=${encodeURIComponent(tag.name)}`}>#{tag.name}</Link>)}</div>}
     <div className="creator-row">
       <Link to={`/creator/${v.username}`} className="creator-info"><img src={v.creator_avatar} /><div><strong>{v.creator_name}</strong><span>{fmt(v.followers)} подписчиков</span></div></Link>
@@ -772,7 +807,21 @@ function VideoPage() {
         <button className={data.viewer.favorite ? 'selected' : ''} onClick={() => void toggleLibrary('favorite')}><Heart />Избранное</button>
         <button className={data.viewer.watchLater ? 'selected' : ''} onClick={() => void toggleLibrary('watch-later')}><Clock3 />Позже</button>
         <PlaylistPicker videoId={v.id} />
-        <button onClick={async () => { if (!user) return location.assign('/auth'); const reason = prompt('Причина жалобы?'); if (reason) await api('/api/reports', { method: 'POST', body: JSON.stringify({ targetType: 'video', targetId: v.id, reason }) }); }}><Flag /></button>
+        <details className="video-more-menu">
+          <summary title="Ещё"><MoreHorizontal /></summary>
+          <div className="video-more-popover">
+            <button onClick={() => void copyVideoLink()}><Copy />Копировать ссылку</button>
+            {!isOwner && <button onClick={() => void reportVideo()}><Flag />Пожаловаться</button>}
+            {isOwner && <><Link to={`/studio/videos/${v.id}/analytics`}><BarChart3 />Статистика</Link><Link to="/studio"><Edit3 />Метаданные</Link></>}
+            {canModerate && <>
+              <span className="video-more-separator" />
+              {moderationState === 'active' && <button onClick={() => void moderateVideo('restrict')}><EyeOff />Ограничить доступ</button>}
+              {moderationState === 'restricted' && <button onClick={() => void moderateVideo('restore')}><RotateCcw />Снять ограничение</button>}
+              {moderationState !== 'removed' && <button className="danger-action" onClick={() => void moderateVideo('remove')}><Trash2 />Удалить с платформы</button>}
+              {moderationState === 'removed' && <button onClick={() => void moderateVideo('restore')}><RotateCcw />Восстановить видео</button>}
+            </>}
+          </div>
+        </details>
       </div>
     </div>
     <div className="description-box"><p>{v.description}</p></div>
@@ -1345,10 +1394,76 @@ function VideoAnalyticsPage() {
 function Stat({ n, label }: { n: any; label: string }) { return <div className="stat"><strong>{typeof n === 'number' ? fmt(n) : n}</strong><span>{label}</span></div>; }
 
 function ModerationPage() {
-  const [reports, setReports] = useState<any[]>([]); const load = () => api('/api/mod/reports').then((r: any) => setReports(r.reports));
-  useEffect(() => { void load(); }, []);
-  const act = async (id: string, status: 'resolved' | 'dismissed', hideTarget = false) => { const notes = prompt('Заметка модератора:') || ''; await api(`/api/mod/reports/${id}`, { method: 'PATCH', body: JSON.stringify({ status, notes, hideTarget }) }); await load(); };
-  return <div className="page"><SectionTitle icon={<Shield />} title="Панель модератора" sub="Жалобы и ограничение контента. Роли и глобальные настройки здесь недоступны." /><div className="table-wrap"><table><thead><tr><th>Статус</th><th>Тип</th><th>Причина</th><th>Отправитель</th><th>Дата</th><th>Действия</th></tr></thead><tbody>{reports.map(r => <tr key={r.id}><td><span className={`status ${r.status}`}>{r.status}</span></td><td>{r.target_type}</td><td>{r.reason}</td><td>{r.reporter_name}</td><td>{date(r.created_at)}</td><td className="actions"><button onClick={() => act(r.id, 'resolved', true)}>Скрыть + закрыть</button><button onClick={() => act(r.id, 'dismissed')}>Отклонить</button></td></tr>)}</tbody></table></div></div>;
+  const [reports, setReports] = useState<any[]>([]);
+  const [videos, setVideos] = useState<VideoT[]>([]);
+  const [query, setQuery] = useState('');
+  const [error, setError] = useState('');
+
+  const load = async (q = query) => {
+    try {
+      const [reportResult, videoResult]: any = await Promise.all([
+        api('/api/mod/reports'),
+        api(`/api/mod/videos?q=${encodeURIComponent(q.trim())}`)
+      ]);
+      setReports(reportResult.reports || []);
+      setVideos(videoResult.videos || []);
+      setError('');
+    } catch (e: any) { setError(e.message); }
+  };
+  useEffect(() => { void load(''); }, []);
+
+  const act = async (id: string, status: 'resolved' | 'dismissed', hideTarget = false) => {
+    const notes = prompt('Заметка модератора:') || '';
+    await api(`/api/mod/reports/${id}`, { method: 'PATCH', body: JSON.stringify({ status, notes, hideTarget }) });
+    await load();
+  };
+
+  const moderate = async (video: VideoT, action: 'restrict' | 'remove' | 'restore', reasonOverride?: string) => {
+    if (action === 'remove' && !confirm(`Удалить «${video.title}» с платформы? Действие обратимо для staff.`)) return;
+    const reason = action === 'restore' ? '' : (reasonOverride || prompt(action === 'restrict' ? 'Причина ограничения:' : 'Причина удаления:') || '').trim();
+    if (action !== 'restore' && !reason) return;
+    try {
+      await api(`/api/mod/videos/${video.id}`, { method: 'PATCH', body: JSON.stringify({ action, reason }) });
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const removeReportedVideo = async (report: any) => {
+    if (!confirm('Удалить видео по этой жалобе и закрыть жалобу?')) return;
+    try {
+      await api(`/api/mod/videos/${report.target_id}`, { method: 'PATCH', body: JSON.stringify({ action: 'remove', reason: `По жалобе: ${report.reason}` }) });
+      await api(`/api/mod/reports/${report.id}`, { method: 'PATCH', body: JSON.stringify({ status: 'resolved', notes: 'Видео удалено с платформы модерацией.', hideTarget: false }) });
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  return <div className="page">
+    <SectionTitle icon={<Shield />} title="Панель модератора" sub="Жалобы и управление контентом. Admin наследует эти возможности; роли и глобальные настройки остаются только у администратора." />
+    {error && <ErrorBox message={error} />}
+
+    <section className="panel moderation-panel">
+      <div className="panel-heading"><div><h2>Жалобы</h2><p>Разбирай жалобы, ограничивай или удаляй проблемный контент.</p></div></div>
+      <div className="table-wrap"><table><thead><tr><th>Статус</th><th>Тип</th><th>Причина</th><th>Отправитель</th><th>Дата</th><th>Действия</th></tr></thead><tbody>{reports.map(r => <tr key={r.id}><td><span className={`status ${r.status}`}>{r.status}</span></td><td>{r.target_type}</td><td>{r.reason}</td><td>{r.reporter_name}</td><td>{date(r.created_at)}</td><td className="actions"><button onClick={() => void act(r.id, 'resolved', true)}>Скрыть + закрыть</button>{r.target_type === 'video' && <button className="danger-action" onClick={() => void removeReportedVideo(r)}><Trash2 />Удалить видео + закрыть</button>}<button onClick={() => void act(r.id, 'dismissed')}>Отклонить</button></td></tr>)}</tbody></table></div>
+      {!reports.length && <div className="empty compact">Открытых и обработанных жалоб пока нет.</div>}
+    </section>
+
+    <section className="panel moderation-panel">
+      <div className="panel-heading"><div><h2>Контент</h2><p>Быстрый контроль видео независимо от наличия жалобы.</p></div></div>
+      <form className="moderation-search" onSubmit={e => { e.preventDefault(); void load(query); }}><Search /><input value={query} onChange={e => setQuery(e.target.value)} placeholder="Название видео, автор или @username" /><button className="secondary">Найти</button></form>
+      <div className="moderation-video-list">{videos.map(video => <article key={video.id} className="moderation-video-row">
+        <SafeThumb src={video.thumbnail_url} alt={`Обложка: ${video.title}`} />
+        <div className="moderation-video-info"><Link to={`/video/${video.id}`}><strong>{video.title}</strong></Link><span>{video.creator_name} · @{video.username}</span><small>{video.visibility} · {video.status} · {fmt(video.views)} просмотров</small>{video.moderation_reason && <small className="danger">Причина: {video.moderation_reason}</small>}</div>
+        <span className={`moderation-chip ${video.moderation_state || 'active'}`}>{video.moderation_state === 'removed' ? 'Удалено' : video.moderation_state === 'restricted' ? 'Ограничено' : 'Активно'}</span>
+        <div className="moderation-video-actions">
+          {(video.moderation_state || 'active') === 'active' && <button onClick={() => void moderate(video, 'restrict')}><EyeOff />Ограничить</button>}
+          {video.moderation_state === 'restricted' && <button onClick={() => void moderate(video, 'restore')}><RotateCcw />Снять ограничение</button>}
+          {video.moderation_state !== 'removed' && <button className="danger-action" onClick={() => void moderate(video, 'remove')}><Trash2 />Удалить</button>}
+          {video.moderation_state === 'removed' && <button onClick={() => void moderate(video, 'restore')}><RotateCcw />Восстановить</button>}
+        </div>
+      </article>)}</div>
+      {!videos.length && <div className="empty compact">Видео не найдены.</div>}
+    </section>
+  </div>;
 }
 
 function detectClientBrowser(userAgent: string) {
@@ -1494,6 +1609,17 @@ function AdminPage() {
   const [selectedBug, setSelectedBug] = useState<any>(null); const [bugEvents, setBugEvents] = useState<any[]>([]); const [bugStatus, setBugStatus] = useState('open'); const [bugNotes, setBugNotes] = useState(''); const [bugFixedVersion, setBugFixedVersion] = useState(''); const [bugCommit, setBugCommit] = useState(''); const [bugSaving, setBugSaving] = useState(false);
   const load = () => Promise.all([api('/api/admin/dashboard'), api('/api/admin/users'), api('/api/admin/audit'), api('/api/admin/processing'), api('/api/admin/categories'), api('/api/admin/bugs')]).then(([a, b, c, d, e, f]: any) => { setStats(a); setUsers(b.users); setLogs(c.logs); setJobs(d.jobs); setCategories(e.categories); setBugs(f.bugs); });
   useEffect(() => { void load(); }, []);
+  useEffect(() => {
+    if (!selectedBug) return;
+    const previousOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const onKeyDown = (event: KeyboardEvent) => { if (event.key === 'Escape') setSelectedBug(null); };
+    window.addEventListener('keydown', onKeyDown);
+    return () => {
+      document.body.style.overflow = previousOverflow;
+      window.removeEventListener('keydown', onKeyDown);
+    };
+  }, [selectedBug]);
   const role = async (id: string, value: string) => { await api(`/api/admin/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role: value }) }); await load(); };
   const ban = async (id: string) => { await api(`/api/admin/users/${id}/ban`, { method: 'PATCH' }); await load(); };
   const retry = async (id: string) => { await api(`/api/admin/processing/${id}/retry`, { method: 'POST' }); await load(); };
