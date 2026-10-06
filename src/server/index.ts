@@ -869,7 +869,14 @@ app.post('/api/me/notifications/read', writeLimit, requireAuth, (req, res) => {
 
 app.get('/api/me/playlists', requireAuth, (req, res) => {
   const user = (req as any).user;
-  const playlists = db.prepare(`SELECT p.*,(SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id) item_count FROM playlists p WHERE p.owner_id=? ORDER BY p.updated_at DESC`).all(user.id);
+  const videoId = typeof req.query.videoId === 'string' ? req.query.videoId : '';
+  const base = `
+    SELECT p.*,
+      (SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id) item_count,
+      (SELECT v.thumbnail_url FROM playlist_items pi JOIN videos v ON v.id=pi.video_id WHERE pi.playlist_id=p.id ORDER BY pi.position,pi.added_at LIMIT 1) cover_url`;
+  const playlists = videoId
+    ? db.prepare(base + `,(SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id AND pi.video_id=?) contains_video FROM playlists p WHERE p.owner_id=? ORDER BY p.updated_at DESC`).all(videoId, user.id)
+    : db.prepare(base + `,0 contains_video FROM playlists p WHERE p.owner_id=? ORDER BY p.updated_at DESC`).all(user.id);
   res.json({ playlists });
 });
 app.post('/api/me/playlists', writeLimit, requireAuth, (req, res) => {
@@ -881,6 +888,35 @@ app.post('/api/me/playlists', writeLimit, requireAuth, (req, res) => {
       .run(id, user.id, cleanText(data.title, 100), cleanText(data.description, 1000), data.visibility, t, t);
     res.status(201).json({ playlist: db.prepare('SELECT * FROM playlists WHERE id=?').get(id) });
   } catch (error) { fail(res, error); }
+});
+
+app.patch('/api/me/playlists/:id', writeLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const id = routeParam(req, 'id');
+    const current = db.prepare('SELECT * FROM playlists WHERE id=? AND owner_id=?').get(id, user.id) as any;
+    if (!current) return res.status(404).json({ error: 'Плейлист не найден' });
+    const data = z.object({
+      title: z.string().min(1).max(100).optional(),
+      description: z.string().max(1000).optional(),
+      visibility: z.enum(['public', 'unlisted', 'private']).optional()
+    }).parse(req.body);
+    const title = data.title === undefined ? current.title : cleanText(data.title, 100);
+    const description = data.description === undefined ? current.description : cleanText(data.description, 1000);
+    const visibility = data.visibility ?? current.visibility;
+    db.prepare('UPDATE playlists SET title=?,description=?,visibility=?,updated_at=? WHERE id=? AND owner_id=?')
+      .run(title, description, visibility, now(), id, user.id);
+    res.json({ playlist: db.prepare('SELECT * FROM playlists WHERE id=?').get(id) });
+  } catch (error) { fail(res, error); }
+});
+
+app.delete('/api/me/playlists/:id', writeLimit, requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const id = routeParam(req, 'id');
+  const playlist = db.prepare('SELECT id FROM playlists WHERE id=? AND owner_id=?').get(id, user.id);
+  if (!playlist) return res.status(404).json({ error: 'Плейлист не найден' });
+  db.prepare('DELETE FROM playlists WHERE id=? AND owner_id=?').run(id, user.id);
+  res.json({ ok: true });
 });
 app.get('/api/playlists/:id', async (req, res) => {
   const playlist = db.prepare(`SELECT p.*,u.username,u.display_name owner_name FROM playlists p JOIN users u ON u.id=p.owner_id WHERE p.id=?`).get(routeParam(req, 'id')) as any;
@@ -908,7 +944,7 @@ app.get('/api/creator/:username', async (req, res) => {
   const creator = db.prepare(`SELECT id,username,display_name,avatar_url,banner_url,bio,created_at,(SELECT COUNT(*) FROM follows WHERE creator_id=users.id) followers FROM users WHERE username=?`).get(routeParam(req, 'username')) as any;
   if (!creator) return res.status(404).json({ error: 'Автор не найден' });
   const videos = db.prepare(videoSelect + ` WHERE v.creator_id=? AND v.status='published' AND v.visibility='public' ORDER BY v.published_at DESC`).all(creator.id) as any[];
-  const playlists = db.prepare(`SELECT id,title,description,visibility,updated_at,(SELECT COUNT(*) FROM playlist_items WHERE playlist_id=playlists.id) item_count FROM playlists WHERE owner_id=? AND visibility='public' ORDER BY updated_at DESC LIMIT 20`).all(creator.id);
+  const playlists = db.prepare(`SELECT p.id,p.title,p.description,p.visibility,p.updated_at,(SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id) item_count,(SELECT v.thumbnail_url FROM playlist_items pi JOIN videos v ON v.id=pi.video_id WHERE pi.playlist_id=p.id ORDER BY pi.position,pi.added_at LIMIT 1) cover_url FROM playlists p WHERE p.owner_id=? AND p.visibility='public' ORDER BY p.updated_at DESC LIMIT 20`).all(creator.id);
   const viewer = await optionalUser(req);
   const following = viewer ? !!db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND creator_id=?').get(viewer.id, creator.id) : false;
   res.json({ creator, videos: hydrateVideos(videos), playlists, viewer: { following, isOwner: viewer?.id === creator.id } });

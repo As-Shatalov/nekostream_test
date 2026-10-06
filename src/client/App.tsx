@@ -223,7 +223,11 @@ function Shell() {
   }, [dark]);
   useEffect(() => {
     if (!user) { setUnread(0); return; }
-    api<any>('/api/me/summary').then(r => setUnread(r.counts.notifications)).catch(() => {});
+    let alive = true;
+    const refreshUnread = () => api<any>('/api/me/summary').then(r => { if (alive) setUnread(r.counts.notifications); }).catch(() => {});
+    void refreshUnread();
+    const timer = window.setInterval(refreshUnread, 20_000);
+    return () => { alive = false; window.clearInterval(timer); };
   }, [user, loc.pathname]);
   useEffect(() => { setMobile(false); }, [loc.pathname, loc.search]);
 
@@ -247,7 +251,7 @@ function Shell() {
         <button className="icon-btn" onClick={() => setDark(!dark)}>{dark ? <Sun /> : <Moon />}</button>
         {user ? <>
           <Link className="icon-btn bug-button" to={`/bug-report?from=${encodeURIComponent(loc.pathname + loc.search)}`} title="Сообщить об ошибке"><Bug /></Link>
-          <Link className="icon-btn notification-button" to="/me?tab=notifications" title="Уведомления"><Bell />{unread > 0 && <b>{unread > 99 ? '99+' : unread}</b>}</Link>
+          <NotificationBell unread={unread} onUnreadChange={setUnread} />
           <Link className="icon-btn" to="/studio" title="Creator Studio"><Upload /></Link>
           {(user.role === 'moderator' || user.role === 'admin') && <Link className="icon-btn mod" to="/moderation"><Shield /></Link>}
           {user.role === 'admin' && <Link className="icon-btn admin" to="/admin"><Crown /></Link>}
@@ -314,6 +318,79 @@ function VideoCard({ v, rank }: { v: VideoT; rank?: number }) {
   </Link>;
 }
 function VideoGrid({ videos, ranked = false }: { videos: VideoT[]; ranked?: boolean }) { return <div className="video-grid">{videos.map((v, i) => <VideoCard key={v.id} v={v} rank={ranked ? i + 1 : undefined} />)}</div>; }
+
+
+function notificationHref(item: any) {
+  if (item.target_type === 'video' && item.target_id) return `/video/${item.target_id}`;
+  if (item.target_type === 'bug_report') return '/bug-report';
+  if (item.target_type === 'user' && item.actor_username) return `/creator/${item.actor_username}`;
+  if (item.actor_username && ['new_follower'].includes(item.type)) return `/creator/${item.actor_username}`;
+  return '/me?tab=notifications';
+}
+
+function notificationActor(item: any) {
+  if (item.actor_name && item.actor_username) return `${item.actor_name} (@${item.actor_username})`;
+  if (item.actor_name) return item.actor_name;
+  if (item.actor_username) return `@${item.actor_username}`;
+  return '';
+}
+
+function NotificationBell({ unread, onUnreadChange }: { unread: number; onUnreadChange: (value: number | ((prev: number) => number)) => void }) {
+  const [open, setOpen] = useState(false);
+  const [items, setItems] = useState<any[]>([]);
+  const [loading, setLoading] = useState(false);
+  const loc = useLocation();
+
+  useEffect(() => { setOpen(false); }, [loc.pathname, loc.search]);
+
+  const load = async () => {
+    setLoading(true);
+    try {
+      const result: any = await api('/api/me/notifications');
+      setItems(result.notifications.slice(0, 6));
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const toggle = async () => {
+    const next = !open;
+    setOpen(next);
+    if (next) await load();
+  };
+
+  const markRead = async (item: any) => {
+    if (item.read_at) return;
+    const stamp = new Date().toISOString();
+    setItems(current => current.map(row => row.id === item.id ? { ...row, read_at: stamp } : row));
+    onUnreadChange((value: number) => Math.max(0, value - 1));
+    try {
+      await api('/api/me/notifications/read', { method: 'POST', body: JSON.stringify({ ids: [item.id] }) });
+    } catch {
+      await load();
+    }
+  };
+
+  const readAll = async () => {
+    await api('/api/me/notifications/read', { method: 'POST', body: JSON.stringify({}) });
+    setItems(current => current.map(row => ({ ...row, read_at: row.read_at || new Date().toISOString() })));
+    onUnreadChange(0);
+  };
+
+  return <div className="notification-menu">
+    <button className="icon-btn notification-button" onClick={() => void toggle()} title="Уведомления" aria-expanded={open}><Bell />{unread > 0 && <b>{unread > 99 ? '99+' : unread}</b>}</button>
+    {open && <div className="notification-popover">
+      <div className="notification-popover-head"><div><strong>Уведомления</strong><span>{unread ? `${unread} непрочитанных` : 'Новых нет'}</span></div>{unread > 0 && <button onClick={() => void readAll()}>Прочитать всё</button>}</div>
+      <div className="notification-popover-list">
+        {loading ? <div className="notification-popover-empty"><LoaderCircle className="spin" />Загружаем…</div> : items.length ? items.map(item => <Link key={item.id} to={notificationHref(item)} className={`notification-mini ${!item.read_at ? 'unread' : ''}`} onClick={() => void markRead(item)}>
+          <img src={item.actor_avatar || 'https://api.dicebear.com/9.x/thumbs/svg?seed=system'} />
+          <div><strong>{notificationTitle(item)}</strong><p>{item.message}</p><small>{date(item.created_at)}</small></div>
+        </Link>) : <div className="notification-popover-empty">Уведомлений пока нет.</div>}
+      </div>
+      <Link className="notification-popover-footer" to="/me?tab=notifications">Открыть все уведомления</Link>
+    </div>}
+  </div>;
+}
 
 function HomePage() {
   const [videos, setVideos] = useState<VideoT[]>([]);
@@ -505,24 +582,89 @@ function VideoPlayer({
   </div>;
 }
 
+function playlistVisibilityLabel(value: string) {
+  if (value === 'public') return 'Публичный';
+  if (value === 'unlisted') return 'По ссылке';
+  return 'Приватный';
+}
+
 function PlaylistPicker({ videoId }: { videoId: string }) {
   const { user } = useAuth();
   const [open, setOpen] = useState(false);
   const [playlists, setPlaylists] = useState<any[]>([]);
   const [message, setMessage] = useState('');
+  const [creating, setCreating] = useState(false);
+  const [title, setTitle] = useState('');
+  const [visibility, setVisibility] = useState<'public' | 'unlisted' | 'private'>('private');
+
+  const load = async () => {
+    const result: any = await api(`/api/me/playlists?videoId=${encodeURIComponent(videoId)}`);
+    setPlaylists(result.playlists);
+  };
+
   const toggle = async () => {
     if (!user) return location.assign('/auth');
-    const next = !open; setOpen(next);
+    const next = !open;
+    setOpen(next);
+    setMessage('');
     if (next) {
-      try { const result: any = await api('/api/me/playlists'); setPlaylists(result.playlists); }
+      try { await load(); }
       catch (error: any) { setMessage(error.message); }
     }
   };
+
   const add = async (id: string) => {
-    try { const result: any = await api(`/api/playlists/${id}/videos/${videoId}`, { method: 'POST' }); setMessage(result.active ? 'Добавлено в плейлист' : 'Удалено из плейлиста'); }
-    catch (error: any) { setMessage(error.message); }
+    try {
+      const result: any = await api(`/api/playlists/${id}/videos/${videoId}`, { method: 'POST' });
+      setPlaylists(current => current.map(item => item.id === id ? {
+        ...item,
+        contains_video: result.active ? 1 : 0,
+        item_count: Math.max(0, Number(item.item_count || 0) + (result.active ? 1 : -1))
+      } : item));
+      setMessage(result.active ? 'Добавлено в плейлист' : 'Удалено из плейлиста');
+    } catch (error: any) { setMessage(error.message); }
   };
-  return <div className="playlist-picker"><button onClick={toggle}><ListVideo />В плейлист<ChevronDown /></button>{open && <div className="playlist-popover"><strong>Сохранить в плейлист</strong>{playlists.length ? playlists.map(p => <button key={p.id} onClick={() => add(p.id)}>{p.title}<small>{p.item_count} видео</small></button>) : <Link to="/me?tab=playlists">Создать первый плейлист</Link>}{message && <small>{message}</small>}</div>}</div>;
+
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!title.trim()) return;
+    try {
+      const result: any = await api('/api/me/playlists', {
+        method: 'POST',
+        body: JSON.stringify({ title: title.trim(), visibility })
+      });
+      await api(`/api/playlists/${result.playlist.id}/videos/${videoId}`, { method: 'POST' });
+      setPlaylists(current => [{ ...result.playlist, item_count: 1, contains_video: 1, cover_url: null }, ...current]);
+      setTitle('');
+      setVisibility('private');
+      setCreating(false);
+      setMessage(`Создан плейлист «${result.playlist.title}» и видео добавлено`);
+    } catch (error: any) { setMessage(error.message); }
+  };
+
+  return <div className="playlist-picker">
+    <button onClick={() => void toggle()}><ListVideo />В плейлист<ChevronDown /></button>
+    {open && <div className="playlist-popover">
+      <div className="playlist-popover-title"><strong>Сохранить в плейлист</strong><button className="playlist-create-toggle" onClick={() => setCreating(value => !value)}><FolderPlus />{creating ? 'Отмена' : 'Новый'}</button></div>
+      {creating && <form className="playlist-mini-create" onSubmit={create}>
+        <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Название плейлиста" maxLength={100} autoFocus />
+        <select value={visibility} onChange={e => setVisibility(e.target.value as typeof visibility)}>
+          <option value="private">Приватный</option>
+          <option value="unlisted">По ссылке</option>
+          <option value="public">Публичный</option>
+        </select>
+        <button className="primary" type="submit"><FolderPlus />Создать и добавить</button>
+      </form>}
+      <div className="playlist-picker-list">
+        {playlists.length ? playlists.map(p => <button key={p.id} className={p.contains_video ? 'active' : ''} onClick={() => void add(p.id)}>
+          <span className="playlist-check">{p.contains_video ? <CheckCircle2 /> : <ListVideo />}</span>
+          <span><strong>{p.title}</strong><small>{p.item_count} видео · {playlistVisibilityLabel(p.visibility)}</small></span>
+        </button>) : !creating && <button className="playlist-empty-create" onClick={() => setCreating(true)}><FolderPlus />Создать первый плейлист</button>}
+      </div>
+      {message && <small className="playlist-message">{message}</small>}
+      <Link className="playlist-manage-link" to="/me?tab=playlists">Управление плейлистами →</Link>
+    </div>}
+  </div>;
 }
 
 function CommentCard({
@@ -896,7 +1038,7 @@ function CreatorPage() {
       setError(e.message);
     }
   };
-  return <div><div className="creator-banner" style={{ backgroundImage: `url(${data.creator.banner_url || 'https://picsum.photos/seed/banner/1600/350'})` }} /><div className="page creator-page"><div className="creator-profile"><img src={data.creator.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${data.creator.username}`} /><div><h1>{data.creator.display_name}</h1><p>@{data.creator.username} · {fmt(data.creator.followers)} подписчиков</p><span>{data.creator.bio}</span></div><div className="creator-profile-actions">{data.viewer?.isOwner ? <Link className="secondary" to="/me?tab=settings"><Settings />Настроить профиль</Link> : <button className={data.viewer?.following ? 'secondary' : 'primary'} onClick={() => void follow()}><UserPlus />{data.viewer?.following ? 'Вы подписаны' : 'Подписаться'}</button>}</div></div><SectionTitle icon={<Video />} title="Видео автора" /><VideoGrid videos={data.videos} />{data.playlists?.length > 0 && <><SectionTitle icon={<ListVideo />} title="Плейлисты" /><div className="playlist-grid">{data.playlists.map((p: any) => <Link className="playlist-card" to={`/playlist/${p.id}`} key={p.id}><ListVideo /><strong>{p.title}</strong><span>{p.item_count} видео</span></Link>)}</div></>}</div></div>;
+  return <div><div className="creator-banner" style={{ backgroundImage: `url(${data.creator.banner_url || 'https://picsum.photos/seed/banner/1600/350'})` }} /><div className="page creator-page"><div className="creator-profile"><img src={data.creator.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${data.creator.username}`} /><div><h1>{data.creator.display_name}</h1><p>@{data.creator.username} · {fmt(data.creator.followers)} подписчиков</p><span>{data.creator.bio}</span></div><div className="creator-profile-actions">{data.viewer?.isOwner ? <Link className="secondary" to="/me?tab=settings"><Settings />Настроить профиль</Link> : <button className={data.viewer?.following ? 'secondary' : 'primary'} onClick={() => void follow()}><UserPlus />{data.viewer?.following ? 'Вы подписаны' : 'Подписаться'}</button>}</div></div><SectionTitle icon={<Video />} title="Видео автора" /><VideoGrid videos={data.videos} />{data.playlists?.length > 0 && <><SectionTitle icon={<ListVideo />} title="Плейлисты" /><div className="playlist-grid">{data.playlists.map((p: any) => <Link className="playlist-card creator-playlist-card" to={`/playlist/${p.id}`} key={p.id}><span className="creator-playlist-cover"><SafeThumb src={p.cover_url} alt={`Обложка плейлиста ${p.title}`} /><b><ListVideo />{p.item_count}</b></span><strong>{p.title}</strong><span>{p.item_count} видео</span></Link>)}</div></>}</div></div>;
 }
 
 function SearchPage() {
@@ -973,12 +1115,13 @@ function MeOverview({ summary }: { summary: any }) {
 }
 
 function notificationTitle(item: any) {
+  const actor = notificationActor(item);
   const labels: Record<string, string> = {
-    new_video: 'Новое видео',
-    new_follower: 'Новый подписчик',
-    comment: 'Новый комментарий',
-    comment_reply: 'Ответ на комментарий',
-    video_queued: 'Видео в очереди',
+    new_video: actor ? `${actor} выпустил новое видео` : 'Новое видео',
+    new_follower: actor ? `${actor} подписался на вас` : 'Новый подписчик',
+    comment: actor ? `${actor} оставил комментарий` : 'Новый комментарий',
+    comment_reply: actor ? `${actor} ответил на комментарий` : 'Ответ на комментарий',
+    video_queued: 'Видео поставлено в очередь',
     video_ready: 'Видео готово',
     processing_warning: 'Проблема обработки',
     bug_report_created: 'Баг-репорт создан',
@@ -991,16 +1134,112 @@ function NotificationsPanel({ onRead }: { onRead: () => void }) {
   const [items, setItems] = useState<any[]>([]);
   const load = () => api('/api/me/notifications').then((r: any) => setItems(r.notifications));
   useEffect(() => { void load(); }, []);
+  const markRead = async (item: any) => {
+    if (item.read_at) return;
+    const stamp = new Date().toISOString();
+    setItems(current => current.map(row => row.id === item.id ? { ...row, read_at: stamp } : row));
+    try { await api('/api/me/notifications/read', { method: 'POST', body: JSON.stringify({ ids: [item.id] }) }); onRead(); }
+    catch { await load(); }
+  };
   const readAll = async () => { await api('/api/me/notifications/read', { method: 'POST', body: JSON.stringify({}) }); await load(); onRead(); };
-  return <><SectionTitle icon={<Bell />} title="Уведомления" sub="Ответы, подписки и состояние обработки видео" /><div className="panel-heading"><span>{items.filter(x => !x.read_at).length} непрочитанных</span><button className="secondary" onClick={readAll}><CheckCircle2 />Прочитать всё</button></div><div className="notification-list">{items.length ? items.map(item => <div className={!item.read_at ? 'unread' : ''} key={item.id}><img src={item.actor_avatar || 'https://api.dicebear.com/9.x/thumbs/svg?seed=system'} /><div><strong>{notificationTitle(item)}</strong><p>{item.message}</p>{item.actor_username && <small className="notification-actor">@{item.actor_username}</small>}<small>{date(item.created_at)}</small></div>{item.target_type === 'video' && item.target_id && <Link to={`/video/${item.target_id}`}>Открыть</Link>}</div>) : <div className="empty">Уведомлений пока нет.</div>}</div></>;
+  return <><SectionTitle icon={<Bell />} title="Уведомления" sub="Кто и что сделал — с прямым переходом к событию" /><div className="panel-heading"><span>{items.filter(x => !x.read_at).length} непрочитанных</span><button className="secondary" onClick={readAll}><CheckCircle2 />Прочитать всё</button></div><div className="notification-list">{items.length ? items.map(item => <Link className={`notification-row ${!item.read_at ? 'unread' : ''}`} key={item.id} to={notificationHref(item)} onClick={() => void markRead(item)}><img src={item.actor_avatar || 'https://api.dicebear.com/9.x/thumbs/svg?seed=system'} /><div><strong>{notificationTitle(item)}</strong><p>{item.message}</p>{item.actor_username && <small className="notification-actor">@{item.actor_username}</small>}<small>{date(item.created_at)}</small></div><span className="notification-open">Открыть →</span></Link>) : <div className="empty">Уведомлений пока нет.</div>}</div></>;
 }
 
 function PlaylistsPanel() {
-  const [items, setItems] = useState<any[]>([]); const [title, setTitle] = useState(''); const [error, setError] = useState('');
+  const [items, setItems] = useState<any[]>([]);
+  const [title, setTitle] = useState('');
+  const [description, setDescription] = useState('');
+  const [visibility, setVisibility] = useState<'public' | 'unlisted' | 'private'>('private');
+  const [editing, setEditing] = useState<string | null>(null);
+  const [editTitle, setEditTitle] = useState('');
+  const [editDescription, setEditDescription] = useState('');
+  const [editVisibility, setEditVisibility] = useState<'public' | 'unlisted' | 'private'>('private');
+  const [error, setError] = useState('');
+  const [message, setMessage] = useState('');
+
   const load = () => api('/api/me/playlists').then((r: any) => setItems(r.playlists));
   useEffect(() => { void load(); }, []);
-  const create = async (event: FormEvent) => { event.preventDefault(); if (!title.trim()) return; try { await api('/api/me/playlists', { method: 'POST', body: JSON.stringify({ title, visibility: 'private' }) }); setTitle(''); await load(); } catch (e: any) { setError(e.message); } };
-  return <><SectionTitle icon={<ListVideo />} title="Плейлисты" sub="Собирай серии, подборки и личные списки" />{error && <ErrorBox message={error} />}<form className="playlist-create" onSubmit={create}><input value={title} onChange={e => setTitle(e.target.value)} placeholder="Название нового плейлиста" maxLength={100} /><button className="primary"><FolderPlus />Создать</button></form><div className="playlist-grid">{items.map(p => <Link className="playlist-card" to={`/playlist/${p.id}`} key={p.id}><ListVideo /><strong>{p.title}</strong><span>{p.item_count} видео · {p.visibility}</span></Link>)}</div>{!items.length && <div className="empty">Пока нет плейлистов. Создай первый — и кнопка «В плейлист» на видео начнёт работать.</div>}</>;
+
+  const create = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!title.trim()) return;
+    setError(''); setMessage('');
+    try {
+      const result: any = await api('/api/me/playlists', {
+        method: 'POST',
+        body: JSON.stringify({ title: title.trim(), description: description.trim(), visibility })
+      });
+      setTitle(''); setDescription(''); setVisibility('private');
+      setMessage(`Плейлист «${result.playlist.title}» создан.`);
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const beginEdit = (playlist: any) => {
+    setEditing(playlist.id);
+    setEditTitle(playlist.title || '');
+    setEditDescription(playlist.description || '');
+    setEditVisibility(playlist.visibility || 'private');
+    setError(''); setMessage('');
+  };
+
+  const saveEdit = async (id: string) => {
+    if (!editTitle.trim()) return;
+    setError(''); setMessage('');
+    try {
+      await api(`/api/me/playlists/${id}`, {
+        method: 'PATCH',
+        body: JSON.stringify({ title: editTitle.trim(), description: editDescription.trim(), visibility: editVisibility })
+      });
+      setEditing(null);
+      setMessage('Плейлист обновлён.');
+      await load();
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const remove = async (playlist: any) => {
+    if (!confirm(`Удалить плейлист «${playlist.title}»? Видео останутся на каналах.`)) return;
+    setError(''); setMessage('');
+    try {
+      await api(`/api/me/playlists/${playlist.id}`, { method: 'DELETE' });
+      setItems(current => current.filter(item => item.id !== playlist.id));
+      setMessage('Плейлист удалён.');
+    } catch (e: any) { setError(e.message); }
+  };
+
+  return <>
+    <SectionTitle icon={<ListVideo />} title="Плейлисты" sub="Публичные подборки, доступ по ссылке или полностью приватные списки" />
+    {error && <ErrorBox message={error} />}
+    {message && <div className="success-box">{message}</div>}
+    <form className="playlist-create playlist-create-rich" onSubmit={create}>
+      <div className="playlist-create-copy"><FolderPlus /><div><strong>Новый плейлист</strong><span>Создай подборку здесь или прямо из меню «В плейлист» под видео.</span></div></div>
+      <div className="playlist-create-fields">
+        <input value={title} onChange={e => setTitle(e.target.value)} placeholder="Название нового плейлиста" maxLength={100} />
+        <select value={visibility} onChange={e => setVisibility(e.target.value as typeof visibility)}>
+          <option value="private">Приватный</option>
+          <option value="unlisted">По ссылке</option>
+          <option value="public">Публичный</option>
+        </select>
+        <textarea value={description} onChange={e => setDescription(e.target.value)} placeholder="Описание — необязательно" maxLength={1000} />
+        <button className="primary" type="submit"><FolderPlus />Создать плейлист</button>
+      </div>
+    </form>
+    <div className="playlist-grid playlist-library-grid">{items.map(p => <article className="playlist-card playlist-library-card" key={p.id}>
+      <Link className="playlist-cover" to={`/playlist/${p.id}`}><SafeThumb src={p.cover_url} alt={`Обложка плейлиста ${p.title}`} /><span><ListVideo />{p.item_count}</span></Link>
+      {editing === p.id ? <div className="playlist-edit-form">
+        <input value={editTitle} onChange={e => setEditTitle(e.target.value)} maxLength={100} />
+        <select value={editVisibility} onChange={e => setEditVisibility(e.target.value as typeof editVisibility)}>
+          <option value="private">Приватный</option><option value="unlisted">По ссылке</option><option value="public">Публичный</option>
+        </select>
+        <textarea value={editDescription} onChange={e => setEditDescription(e.target.value)} maxLength={1000} placeholder="Описание" />
+        <div className="playlist-edit-actions"><button className="primary" onClick={() => void saveEdit(p.id)}><Save />Сохранить</button><button className="secondary" onClick={() => setEditing(null)}>Отмена</button></div>
+      </div> : <>
+        <Link className="playlist-card-main" to={`/playlist/${p.id}`}><strong>{p.title}</strong><span>{p.item_count} видео</span>{p.description && <p>{p.description}</p>}</Link>
+        <div className="playlist-card-footer"><span className={`playlist-visibility ${p.visibility}`}>{playlistVisibilityLabel(p.visibility)}</span><div><button className="secondary" onClick={() => beginEdit(p)}><Edit3 />Изменить</button><button className="danger-ghost" onClick={() => void remove(p)}><Trash2 /></button></div></div>
+      </>}
+    </article>)}</div>
+    {!items.length && <div className="empty">Пока нет плейлистов. Создай первый здесь или прямо из меню под видео.</div>}
+  </>;
 }
 
 function ProfileLibrary({ kind }: { kind: 'favorites' | 'watch-later' | 'history' }) {
