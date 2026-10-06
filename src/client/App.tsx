@@ -929,12 +929,69 @@ function ModerationPage() {
   return <div className="page"><SectionTitle icon={<Shield />} title="Панель модератора" sub="Жалобы и ограничение контента. Роли и глобальные настройки здесь недоступны." /><div className="table-wrap"><table><thead><tr><th>Статус</th><th>Тип</th><th>Причина</th><th>Отправитель</th><th>Дата</th><th>Действия</th></tr></thead><tbody>{reports.map(r => <tr key={r.id}><td><span className={`status ${r.status}`}>{r.status}</span></td><td>{r.target_type}</td><td>{r.reason}</td><td>{r.reporter_name}</td><td>{date(r.created_at)}</td><td className="actions"><button onClick={() => act(r.id, 'resolved', true)}>Скрыть + закрыть</button><button onClick={() => act(r.id, 'dismissed')}>Отклонить</button></td></tr>)}</tbody></table></div></div>;
 }
 
+function detectClientBrowser(userAgent: string) {
+  const match = (pattern: RegExp, label: string) => {
+    const result = userAgent.match(pattern);
+    return result ? `${label} ${result[1] || ''}`.trim() : '';
+  };
+  return match(/Edg\/([\d.]+)/, 'Edge')
+    || match(/OPR\/([\d.]+)/, 'Opera')
+    || match(/Firefox\/([\d.]+)/, 'Firefox')
+    || match(/Chrome\/([\d.]+)/, 'Chrome')
+    || match(/Version\/([\d.]+).*Safari/, 'Safari')
+    || 'Unknown browser';
+}
+
+function detectClientOs(userAgent: string) {
+  if (/Windows NT 10\.0/.test(userAgent)) return 'Windows 10/11';
+  if (/Windows/.test(userAgent)) return 'Windows';
+  if (/Android ([\d.]+)/.test(userAgent)) return `Android ${RegExp.$1}`;
+  if (/iPhone OS ([\d_]+)/.test(userAgent)) return `iOS ${RegExp.$1.replaceAll('_', '.')}`;
+  if (/iPad; CPU OS ([\d_]+)/.test(userAgent)) return `iPadOS ${RegExp.$1.replaceAll('_', '.')}`;
+  if (/Mac OS X ([\d_]+)/.test(userAgent)) return `macOS ${RegExp.$1.replaceAll('_', '.')}`;
+  if (/Linux/.test(userAgent)) return 'Linux';
+  return 'Unknown OS';
+}
+
+function collectBugClientContext() {
+  if (typeof window === 'undefined' || typeof navigator === 'undefined') {
+    return { deviceType: 'unknown', os: 'unknown', browser: 'unknown', platform: '', screen: '', viewport: '', language: '', timezone: '', userAgent: '' };
+  }
+
+  const userAgent = navigator.userAgent || '';
+  const uaData = (navigator as any).userAgentData;
+  const isTablet = /iPad|Tablet|PlayBook|Silk/i.test(userAgent) || (/Android/i.test(userAgent) && !/Mobile/i.test(userAgent));
+  const isMobile = !isTablet && (/Mobi|Android|iPhone|iPod/i.test(userAgent) || uaData?.mobile === true);
+  const deviceType = isTablet ? 'tablet' : isMobile ? 'mobile' : 'desktop';
+
+  return {
+    deviceType,
+    os: detectClientOs(userAgent),
+    browser: detectClientBrowser(userAgent),
+    platform: String(uaData?.platform || navigator.platform || ''),
+    screen: `${window.screen.width}×${window.screen.height} @${window.devicePixelRatio || 1}x`,
+    viewport: `${window.innerWidth}×${window.innerHeight}`,
+    language: navigator.language || '',
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || '',
+    userAgent
+  };
+}
+
+function bugDeviceSummary(context: any) {
+  if (!context) return 'Устройство не определено';
+  const labels: Record<string, string> = { desktop: 'ПК', mobile: 'Телефон', tablet: 'Планшет', unknown: 'Устройство' };
+  return [labels[context.deviceType] || context.deviceType, context.os, context.browser]
+    .filter(value => value && !String(value).toLowerCase().startsWith('unknown'))
+    .join(' · ') || 'Устройство не определено';
+}
+
 function BugReportPage() {
   const [params] = useSearchParams();
   const [reports, setReports] = useState<any[]>([]);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [sending, setSending] = useState(false);
+  const clientContext = useMemo(() => collectBugClientContext(), []);
   const from = params.get('from') || '/';
   const affectedPage = typeof window !== 'undefined' ? `${window.location.origin}${from.startsWith('/') ? from : '/'}` : from;
   const load = () => api('/api/me/bug-reports').then((r: any) => setReports(r.bugs)).catch(() => {});
@@ -956,7 +1013,8 @@ function BugReportPage() {
           actual: data.get('actual'),
           severity: data.get('severity'),
           pageUrl: data.get('pageUrl'),
-          userAgent: navigator.userAgent
+          userAgent: navigator.userAgent,
+          clientContext
         })
       });
       form.reset();
@@ -973,7 +1031,8 @@ function BugReportPage() {
     <SectionTitle icon={<Bug />} title="Сообщить об ошибке" sub="Опиши проблему так, чтобы её можно было повторить. Чем точнее шаги — тем быстрее починка." />
     <div className="bug-layout">
       <section className="panel bug-form-panel">
-        <div className="bug-help"><AlertTriangle /><div><strong>Не вставляй пароли, токены и приватные ключи.</strong><span>Администрация увидит страницу, браузер и текст, который ты отправишь. Консольные логи добавляй вручную только если в них нет секретов.</span></div></div>
+        <div className="bug-help"><AlertTriangle /><div><strong>Не вставляй пароли, токены и приватные ключи.</strong><span>К отчёту автоматически прикладываются страница, тип устройства, ОС, браузер, размер экрана и User-Agent. Cookies, JWT и содержимое localStorage не собираются.</span></div></div>
+        <div className="bug-device-preview"><strong>Будет приложено:</strong><span>{bugDeviceSummary(clientContext)}</span><small>{clientContext.screen} · viewport {clientContext.viewport} · {clientContext.timezone || 'timezone ?'}</small></div>
         {error && <ErrorBox message={error} />}
         {success && <div className="notice notice-success"><CheckCircle2 />{success}</div>}
         <form className="form-grid" onSubmit={submit}>
@@ -988,11 +1047,20 @@ function BugReportPage() {
         </form>
       </section>
       <aside className="panel bug-history">
-        <div className="panel-heading"><div><h2>Мои отчёты</h2><p>Последние обращения и ответ администрации.</p></div><button className="icon-btn" onClick={() => void load()}><RefreshCw /></button></div>
+        <div className="panel-heading"><div><h2>Мои отчёты</h2><p>Последние обращения, детали и ответ администрации.</p></div><button className="icon-btn" onClick={() => void load()}><RefreshCw /></button></div>
         {reports.length ? reports.map(report => <article key={report.id} className="bug-ticket">
           <div className="bug-ticket-head"><strong>{report.title}</strong><span className={`severity ${report.severity}`}>{report.severity}</span></div>
           <div className="bug-ticket-meta"><span className={`bug-status ${report.status}`}>{report.status.replace('_', ' ')}</span><small>{date(report.created_at)}</small></div>
-          {report.admin_notes && <p><b>Ответ:</b> {report.admin_notes}</p>}
+          <div className="bug-ticket-device">{bugDeviceSummary(report.client_context)}</div>
+          {report.admin_notes && <p><b>Ответ администрации:</b> {report.admin_notes}</p>}
+          <details className="bug-ticket-details">
+            <summary>Подробнее</summary>
+            <div><b>Описание</b><p>{report.description || '—'}</p></div>
+            {report.steps && <div><b>Шаги</b><pre>{report.steps}</pre></div>}
+            <div className="bug-ticket-columns"><div><b>Ожидалось</b><p>{report.expected || '—'}</p></div><div><b>Получилось</b><p>{report.actual || '—'}</p></div></div>
+            {report.page_url && <div><b>Страница</b><code>{report.page_url}</code></div>}
+            <div><b>Окружение</b><small>{report.client_context?.screen || '—'} · viewport {report.client_context?.viewport || '—'} · {report.client_context?.language || '—'} · {report.client_context?.timezone || '—'}</small></div>
+          </details>
           <code>#{String(report.id).slice(0, 8)}</code>
         </article>) : <div className="empty">Ты ещё не отправлял баг-репорты.</div>}
       </aside>
@@ -1002,6 +1070,7 @@ function BugReportPage() {
 
 function AdminPage() {
   const [stats, setStats] = useState<any>(null); const [users, setUsers] = useState<any[]>([]); const [logs, setLogs] = useState<any[]>([]); const [jobs, setJobs] = useState<any[]>([]); const [categories, setCategories] = useState<any[]>([]); const [bugs, setBugs] = useState<any[]>([]); const [newCategory, setNewCategory] = useState('');
+  const [selectedBug, setSelectedBug] = useState<any>(null); const [bugStatus, setBugStatus] = useState('open'); const [bugNotes, setBugNotes] = useState(''); const [bugSaving, setBugSaving] = useState(false);
   const load = () => Promise.all([api('/api/admin/dashboard'), api('/api/admin/users'), api('/api/admin/audit'), api('/api/admin/processing'), api('/api/admin/categories'), api('/api/admin/bugs')]).then(([a, b, c, d, e, f]: any) => { setStats(a); setUsers(b.users); setLogs(c.logs); setJobs(d.jobs); setCategories(e.categories); setBugs(f.bugs); });
   useEffect(() => { void load(); }, []);
   const role = async (id: string, value: string) => { await api(`/api/admin/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role: value }) }); await load(); };
@@ -1009,13 +1078,47 @@ function AdminPage() {
   const retry = async (id: string) => { await api(`/api/admin/processing/${id}/retry`, { method: 'POST' }); await load(); };
   const createCategory = async (event: FormEvent) => { event.preventDefault(); if (!newCategory.trim()) return; await api('/api/admin/categories', { method: 'POST', body: JSON.stringify({ name: newCategory, description: '' }) }); setNewCategory(''); await load(); };
   const toggleCategory = async (category: any) => { await api(`/api/admin/categories/${category.id}`, { method: 'PATCH', body: JSON.stringify({ name: category.name, description: category.description || '', active: !category.active }) }); await load(); };
-  const updateBug = async (bug: any, status: string) => { const notes = prompt('Комментарий для автора баг-репорта:', bug.admin_notes || '') ?? bug.admin_notes ?? ''; await api(`/api/admin/bugs/${bug.id}`, { method: 'PATCH', body: JSON.stringify({ status, notes }) }); await load(); };
+  const openBug = async (id: string) => {
+    const result = await api<any>(`/api/admin/bugs/${id}`);
+    setSelectedBug(result.bug); setBugStatus(result.bug.status); setBugNotes(result.bug.admin_notes || '');
+  };
+  const saveBug = async () => {
+    if (!selectedBug) return;
+    setBugSaving(true);
+    try {
+      await api(`/api/admin/bugs/${selectedBug.id}`, { method: 'PATCH', body: JSON.stringify({ status: bugStatus, notes: bugNotes }) });
+      await load();
+      const refreshed = await api<any>(`/api/admin/bugs/${selectedBug.id}`);
+      setSelectedBug(refreshed.bug); setBugStatus(refreshed.bug.status); setBugNotes(refreshed.bug.admin_notes || '');
+    } finally { setBugSaving(false); }
+  };
   return <div className="page"><SectionTitle icon={<Crown />} title="Администрация" sub="Права, баг-репорты, очередь обработки, категории и аудит." />{stats && <div className="stat-grid"><Stat n={stats.users} label="Пользователи" /><Stat n={stats.videos} label="Видео" /><Stat n={stats.views} label="Просмотры" /><Stat n={stats.reports} label="Жалобы" /><Stat n={stats.bugs} label="Баги" /><Stat n={stats.queued} label="В очереди" /><Stat n={stats.processing} label="Кодируется" /></div>}
-    <section className="panel"><div className="panel-heading"><div><h2>Баг-репорты</h2><p>Пользовательские отчёты об ошибках. Критические и новые идут первыми.</p></div></div><div className="table-wrap"><table><thead><tr><th>Важность</th><th>Проблема</th><th>Автор</th><th>Статус</th><th>Дата</th><th>Действие</th></tr></thead><tbody>{bugs.map(bug => <tr key={bug.id}><td><span className={`severity ${bug.severity}`}>{bug.severity}</span></td><td><b>{bug.title}</b><small>{bug.description}</small></td><td>{bug.reporter_name}<small>@{bug.reporter_username}</small></td><td><span className={`bug-status ${bug.status}`}>{bug.status}</span></td><td>{date(bug.created_at)}</td><td><select value={bug.status} onChange={e => updateBug(bug, e.target.value)}><option value="open">open</option><option value="triaged">triaged</option><option value="in_progress">in progress</option><option value="resolved">resolved</option><option value="closed">closed</option></select></td></tr>)}</tbody></table></div>{!bugs.length && <div className="empty">Баг-репортов пока нет. Подозрительно спокойно.</div>}</section>
+    <section className="panel"><div className="panel-heading"><div><h2>Баг-репорты</h2><p>Нажми «Подробнее», чтобы увидеть шаги, окружение, устройство и ответить пользователю.</p></div></div><div className="table-wrap"><table><thead><tr><th>Важность</th><th>Проблема</th><th>Автор</th><th>Устройство</th><th>Статус</th><th>Дата</th><th></th></tr></thead><tbody>{bugs.map(bug => <tr key={bug.id}><td><span className={`severity ${bug.severity}`}>{bug.severity}</span></td><td><b>{bug.title}</b><small>{bug.description}</small></td><td>{bug.reporter_name}<small>@{bug.reporter_username}</small></td><td><span className="device-summary">{bugDeviceSummary(bug.client_context)}</span></td><td><span className={`bug-status ${bug.status}`}>{bug.status}</span></td><td>{date(bug.created_at)}</td><td><button onClick={() => void openBug(bug.id)}>Подробнее</button></td></tr>)}</tbody></table></div>{!bugs.length && <div className="empty">Баг-репортов пока нет. Подозрительно спокойно.</div>}</section>
     <section className="panel"><h2>Очередь обработки</h2><div className="table-wrap"><table><thead><tr><th>Видео</th><th>Автор</th><th>Статус</th><th>Стадия</th><th>Прогресс</th><th></th></tr></thead><tbody>{jobs.map(job => <tr key={job.id}><td>{job.title}</td><td>{job.creator_name}</td><td>{job.status}</td><td>{stageLabel(job.stage)}</td><td>{job.progress}%</td><td>{job.status === 'failed' && <button onClick={() => retry(job.id)}>Повторить</button>}</td></tr>)}</tbody></table></div></section>
     <section className="panel"><h2>Категории</h2><form className="inline-create" onSubmit={createCategory}><input value={newCategory} onChange={e => setNewCategory(e.target.value)} placeholder="Новая категория" /><button className="primary">Добавить</button></form><div className="category-admin-list">{categories.map(category => <div key={category.id}><div><strong>{category.name}</strong><span>{category.description}</span></div><button className={category.active ? 'secondary' : 'primary'} onClick={() => toggleCategory(category)}>{category.active ? 'Отключить' : 'Включить'}</button></div>)}</div></section>
     <section className="panel"><h2>Пользователи и роли</h2><div className="table-wrap"><table><thead><tr><th>Пользователь</th><th>Email</th><th>Роль</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>{users.map(u => <tr key={u.id}><td><b>{u.display_name}</b><small>@{u.username}</small></td><td>{u.email}</td><td><select value={u.role} onChange={e => role(u.id, e.target.value)}><option value="user">user</option><option value="moderator">moderator</option><option value="admin">admin</option></select></td><td>{u.banned_at ? <span className="danger">BAN</span> : 'active'}</td><td><button onClick={() => ban(u.id)}>{u.banned_at ? 'Разбанить' : 'Забанить'}</button></td></tr>)}</tbody></table></div></section>
     <section className="panel"><h2>Audit log</h2><div className="audit-list">{logs.map(log => <div key={log.id}><b>{log.actor_name}</b><code>{log.action}</code><span>{log.target_type}:{log.target_id.slice(0, 8)}</span><small>{date(log.created_at)}</small></div>)}</div></section>
+
+    {selectedBug && <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) setSelectedBug(null); }}>
+      <section className="modal-card bug-detail-modal">
+        <div className="bug-detail-header"><div><div className="bug-detail-kicker"><span className={`severity ${selectedBug.severity}`}>{selectedBug.severity}</span><code>#{String(selectedBug.id).slice(0, 8)}</code></div><h2>{selectedBug.title}</h2><p>{selectedBug.reporter_name} <span>@{selectedBug.reporter_username}</span> · {selectedBug.reporter_email}</p></div><button className="icon-btn" onClick={() => setSelectedBug(null)}><X /></button></div>
+        <div className="bug-detail-meta-grid">
+          <div><span>Устройство</span><strong>{bugDeviceSummary(selectedBug.client_context)}</strong></div>
+          <div><span>Экран / viewport</span><strong>{selectedBug.client_context?.screen || '—'} / {selectedBug.client_context?.viewport || '—'}</strong></div>
+          <div><span>Platform / язык</span><strong>{selectedBug.client_context?.platform || '—'} / {selectedBug.client_context?.language || '—'}</strong></div>
+          <div><span>Часовой пояс</span><strong>{selectedBug.client_context?.timezone || '—'}</strong></div>
+          <div><span>Создан</span><strong>{date(selectedBug.created_at)}</strong></div>
+          <div><span>Обновлён</span><strong>{date(selectedBug.updated_at)}</strong></div>
+        </div>
+        <div className="bug-detail-block"><h3>Что произошло</h3><p>{selectedBug.description || '—'}</p></div>
+        <div className="bug-detail-block"><h3>Как повторить</h3><pre>{selectedBug.steps || 'Шаги не указаны'}</pre></div>
+        <div className="bug-detail-columns"><div className="bug-detail-block"><h3>Ожидалось</h3><p>{selectedBug.expected || '—'}</p></div><div className="bug-detail-block"><h3>Получилось</h3><p>{selectedBug.actual || '—'}</p></div></div>
+        <div className="bug-detail-block"><h3>Страница</h3><code className="bug-long-code">{selectedBug.page_url || '—'}</code></div>
+        <details className="bug-technical"><summary>Технические данные</summary><div><b>User-Agent</b><code className="bug-long-code">{selectedBug.user_agent || '—'}</code></div></details>
+        <div className="bug-admin-editor"><label>Статус<select value={bugStatus} onChange={e => setBugStatus(e.target.value)}><option value="open">open</option><option value="triaged">triaged</option><option value="in_progress">in progress</option><option value="resolved">resolved</option><option value="closed">closed</option></select></label><label className="full">Ответ / заметка для пользователя<textarea rows={5} value={bugNotes} onChange={e => setBugNotes(e.target.value)} maxLength={4000} placeholder="Что проверили, что исправили или какие данные ещё нужны" /></label></div>
+        <div className="bug-detail-actions"><button onClick={() => setSelectedBug(null)}>Закрыть</button><button className="primary" disabled={bugSaving} onClick={() => void saveBug()}>{bugSaving ? <><LoaderCircle className="spin" />Сохраняем…</> : <><Save />Сохранить</>}</button></div>
+      </section>
+    </div>}
   </div>;
 }
 

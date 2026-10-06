@@ -272,6 +272,7 @@ CREATE TABLE IF NOT EXISTS bug_reports (
   severity TEXT NOT NULL DEFAULT 'normal' CHECK(severity IN ('low','normal','high','critical')),
   page_url TEXT NOT NULL DEFAULT '',
   user_agent TEXT NOT NULL DEFAULT '',
+  client_context TEXT NOT NULL DEFAULT '{}',
   status TEXT NOT NULL DEFAULT 'open' CHECK(status IN ('open','triaged','in_progress','resolved','closed')),
   admin_notes TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL,
@@ -354,6 +355,7 @@ addColumn('videos', "updated_at TEXT");
 addColumn('notifications', 'actor_id TEXT');
 addColumn('notifications', 'target_type TEXT');
 addColumn('notifications', 'target_id TEXT');
+addColumn('bug_reports', "client_context TEXT NOT NULL DEFAULT '{}'");
 
 addColumn('video_views', "viewer_key TEXT NOT NULL DEFAULT ''");
 addColumn('video_views', "current_position REAL NOT NULL DEFAULT 0");

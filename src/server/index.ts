@@ -214,6 +214,59 @@ function cleanText(value: string, max = 10_000) {
   return value.normalize('NFKC').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, max);
 }
 
+type BugClientContext = {
+  deviceType: string;
+  os: string;
+  browser: string;
+  platform: string;
+  screen: string;
+  viewport: string;
+  language: string;
+  timezone: string;
+  userAgent: string;
+};
+
+function normalizeBugClientContext(input: unknown, requestUserAgent = ''): BugClientContext {
+  const parsed = z.object({
+    deviceType: z.string().max(32).optional(),
+    os: z.string().max(80).optional(),
+    browser: z.string().max(80).optional(),
+    platform: z.string().max(80).optional(),
+    screen: z.string().max(40).optional(),
+    viewport: z.string().max(40).optional(),
+    language: z.string().max(40).optional(),
+    timezone: z.string().max(80).optional(),
+    userAgent: z.string().max(500).optional()
+  }).safeParse(input);
+
+  const value = parsed.success ? parsed.data : {};
+  return {
+    deviceType: cleanText(value.deviceType || 'unknown', 32),
+    os: cleanText(value.os || 'unknown', 80),
+    browser: cleanText(value.browser || 'unknown', 80),
+    platform: cleanText(value.platform || '', 80),
+    screen: cleanText(value.screen || '', 40),
+    viewport: cleanText(value.viewport || '', 40),
+    language: cleanText(value.language || '', 40),
+    timezone: cleanText(value.timezone || '', 80),
+    // Trust the HTTP header for the raw UA. Client-provided UA is used only as a fallback.
+    userAgent: cleanText(requestUserAgent || value.userAgent || '', 500)
+  };
+}
+
+function parseBugClientContext(raw: unknown): BugClientContext {
+  try {
+    return normalizeBugClientContext(typeof raw === 'string' ? JSON.parse(raw) : raw);
+  } catch {
+    return normalizeBugClientContext({});
+  }
+}
+
+function hydrateBugReport(row: any) {
+  if (!row) return row;
+  return { ...row, client_context: parseBugClientContext(row.client_context) };
+}
+
 function parseTags(raw: unknown, fallback = false) {
   if (raw === undefined && fallback) return [process.env.DEFAULT_VIDEO_TAG || 'NekoStream'];
   const parts = Array.isArray(raw) ? raw.map(String) : String(raw ?? '').split(',');
@@ -1020,14 +1073,29 @@ app.post('/api/bug-reports', bugReportLimit, requireAuth, (req, res) => {
       actual: z.string().max(3000).default(''),
       severity: z.enum(['low', 'normal', 'high', 'critical']).default('normal'),
       pageUrl: z.string().max(500).default(''),
-      userAgent: z.string().max(500).default('')
+      userAgent: z.string().max(500).default(''),
+      clientContext: z.object({
+        deviceType: z.string().max(32).optional(),
+        os: z.string().max(80).optional(),
+        browser: z.string().max(80).optional(),
+        platform: z.string().max(80).optional(),
+        screen: z.string().max(40).optional(),
+        viewport: z.string().max(40).optional(),
+        language: z.string().max(40).optional(),
+        timezone: z.string().max(80).optional(),
+        userAgent: z.string().max(500).optional()
+      }).optional()
     }).parse(req.body);
     const id = uid();
     const createdAt = now();
+    const clientContext = normalizeBugClientContext(
+      data.clientContext ?? { userAgent: data.userAgent },
+      req.get('user-agent') || ''
+    );
     db.prepare(`
       INSERT INTO bug_reports (
-        id,reporter_id,title,description,steps,expected,actual,severity,page_url,user_agent,status,created_at,updated_at
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?)
+        id,reporter_id,title,description,steps,expected,actual,severity,page_url,user_agent,client_context,status,created_at,updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,'open',?,?)
     `).run(
       id,
       user.id,
@@ -1038,7 +1106,8 @@ app.post('/api/bug-reports', bugReportLimit, requireAuth, (req, res) => {
       cleanText(data.actual, 3000),
       data.severity,
       cleanText(data.pageUrl, 500),
-      cleanText(data.userAgent, 500),
+      clientContext.userAgent,
+      JSON.stringify(clientContext),
       createdAt,
       createdAt
     );
@@ -1049,14 +1118,25 @@ app.post('/api/bug-reports', bugReportLimit, requireAuth, (req, res) => {
 
 app.get('/api/me/bug-reports', requireAuth, (req, res) => {
   const user = (req as any).user;
-  const bugs = db.prepare(`
-    SELECT id,title,severity,status,admin_notes,created_at,updated_at
+  const bugs = (db.prepare(`
+    SELECT id,title,description,steps,expected,actual,severity,page_url,user_agent,client_context,status,admin_notes,created_at,updated_at
     FROM bug_reports
     WHERE reporter_id=?
     ORDER BY created_at DESC
     LIMIT 50
-  `).all(user.id);
+  `).all(user.id) as any[]).map(hydrateBugReport);
   res.json({ bugs });
+});
+
+app.get('/api/me/bug-reports/:id', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const bug = hydrateBugReport(db.prepare(`
+    SELECT id,title,description,steps,expected,actual,severity,page_url,user_agent,client_context,status,admin_notes,created_at,updated_at
+    FROM bug_reports
+    WHERE id=? AND reporter_id=?
+  `).get(routeParam(req, 'id'), user.id));
+  if (!bug) return res.status(404).json({ error: 'Баг-репорт не найден' });
+  res.json({ bug });
 });
 
 // REPORTS / MODERATION
@@ -1128,8 +1208,8 @@ app.patch('/api/admin/users/:id/ban', ...requireRole('admin'), (req, res) => {
 });
 app.get('/api/admin/audit', ...requireRole('admin'), (_req, res) => res.json({ logs: db.prepare(`SELECT a.*,u.display_name actor_name FROM audit_logs a JOIN users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 200`).all() }));
 app.get('/api/admin/bugs', ...requireRole('admin'), (_req, res) => {
-  const bugs = db.prepare(`
-    SELECT b.*,u.display_name reporter_name,u.username reporter_username
+  const bugs = (db.prepare(`
+    SELECT b.*,u.display_name reporter_name,u.username reporter_username,u.email reporter_email
     FROM bug_reports b
     JOIN users u ON u.id=b.reporter_id
     ORDER BY
@@ -1137,8 +1217,19 @@ app.get('/api/admin/bugs', ...requireRole('admin'), (_req, res) => {
       CASE b.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
       b.created_at DESC
     LIMIT 200
-  `).all();
+  `).all() as any[]).map(hydrateBugReport);
   res.json({ bugs });
+});
+
+app.get('/api/admin/bugs/:id', ...requireRole('admin'), (req, res) => {
+  const bug = hydrateBugReport(db.prepare(`
+    SELECT b.*,u.display_name reporter_name,u.username reporter_username,u.email reporter_email
+    FROM bug_reports b
+    JOIN users u ON u.id=b.reporter_id
+    WHERE b.id=?
+  `).get(routeParam(req, 'id')));
+  if (!bug) return res.status(404).json({ error: 'Баг-репорт не найден' });
+  res.json({ bug });
 });
 app.patch('/api/admin/bugs/:id', ...requireRole('admin'), (req, res) => {
   try {

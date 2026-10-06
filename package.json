@@ -1,6 +1,6 @@
 {
   "name": "nekostream",
-  "version": "0.6.1",
+  "version": "6.2.1",
   "private": true,
   "type": "module",
   "engines": {
