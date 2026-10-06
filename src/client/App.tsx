@@ -54,6 +54,7 @@ import {
   Play,
   Radio,
   RefreshCw,
+  Reply,
   Save,
   Search,
   Settings,
@@ -79,6 +80,7 @@ type User = {
   avatar_url: string;
   banner_url: string;
   bio: string;
+  comment_name_mode?: 'display_name' | 'username';
   role: 'user' | 'moderator' | 'admin';
 };
 
@@ -111,10 +113,29 @@ type VideoT = {
   processing_progress?: number;
   processing_stage?: string;
   processing_error?: string | null;
+  followers?: number;
   queuePosition?: number | null;
   job?: any;
 };
 type CategoryT = { id: string; slug: string; name: string; description?: string; active?: number };
+type CommentT = {
+  id: string;
+  video_id: string;
+  user_id: string;
+  parent_id: string | null;
+  body: string;
+  likes: number;
+  dislikes: number;
+  hidden: number;
+  pinned: number;
+  created_at: string;
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  comment_name_mode?: 'display_name' | 'username';
+  author_label?: string;
+  viewer_reaction?: 'like' | 'dislike' | 'none';
+};
 type AuthCtx = { user: User | null; loading: boolean; refresh: () => Promise<void>; logout: () => Promise<void> };
 
 const AuthContext = createContext<AuthCtx>({ user: null, loading: true, refresh: async () => {}, logout: async () => {} });
@@ -482,35 +503,253 @@ function PlaylistPicker({ videoId }: { videoId: string }) {
   return <div className="playlist-picker"><button onClick={toggle}><ListVideo />В плейлист<ChevronDown /></button>{open && <div className="playlist-popover"><strong>Сохранить в плейлист</strong>{playlists.length ? playlists.map(p => <button key={p.id} onClick={() => add(p.id)}>{p.title}<small>{p.item_count} видео</small></button>) : <Link to="/me?tab=playlists">Создать первый плейлист</Link>}{message && <small>{message}</small>}</div>}</div>;
 }
 
+function CommentCard({
+  comment,
+  replies,
+  user,
+  replyingTo,
+  replyText,
+  setReplyingTo,
+  setReplyText,
+  onReply,
+  onReaction
+}: {
+  comment: CommentT;
+  replies?: CommentT[];
+  user: User | null;
+  replyingTo: string | null;
+  replyText: string;
+  setReplyingTo: (id: string | null) => void;
+  setReplyText: (value: string) => void;
+  onReply: (comment: CommentT) => Promise<void>;
+  onReaction: (comment: CommentT, reaction: 'like' | 'dislike') => Promise<void>;
+}) {
+  const label = comment.author_label || (comment.comment_name_mode === 'username' ? `@${comment.username}` : comment.display_name);
+  const isReplying = replyingTo === comment.id;
+
+  return <div className={`comment-card ${comment.parent_id ? 'comment-reply' : ''}`}>
+    <img className="comment-avatar" src={comment.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${comment.username}`} alt="" />
+    <div className="comment-content">
+      <div className="comment-head">
+        <strong>{label}</strong>
+        {!!comment.pinned && <span className="tag">закреплено</span>}
+        <small>{date(comment.created_at)}</small>
+      </div>
+      <p>{comment.body}</p>
+      <div className="comment-actions">
+        <button
+          className={comment.viewer_reaction === 'like' ? 'selected' : ''}
+          onClick={() => void onReaction(comment, 'like')}
+          title="Нравится"
+        ><ThumbsUp />{fmt(comment.likes)}</button>
+        <button
+          className={comment.viewer_reaction === 'dislike' ? 'selected' : ''}
+          onClick={() => void onReaction(comment, 'dislike')}
+          title="Не нравится"
+        ><ThumbsDown />{comment.dislikes > 0 ? fmt(comment.dislikes) : ''}</button>
+        <button onClick={() => {
+          if (!user) return location.assign('/auth');
+          setReplyingTo(isReplying ? null : comment.id);
+          setReplyText('');
+        }}><Reply />Ответить</button>
+      </div>
+
+      {isReplying && <form className="reply-form" onSubmit={async event => {
+        event.preventDefault();
+        await onReply(comment);
+      }}>
+        <span>Ответ для <b>{label}</b></span>
+        <div><textarea autoFocus value={replyText} onChange={e => setReplyText(e.target.value)} placeholder="Напиши ответ…" maxLength={2000} /><button className="primary">Ответить</button></div>
+      </form>}
+
+      {!!replies?.length && <div className="comment-replies">
+        {replies.map(reply => <CommentCard
+          key={reply.id}
+          comment={reply}
+          user={user}
+          replyingTo={replyingTo}
+          replyText={replyText}
+          setReplyingTo={setReplyingTo}
+          setReplyText={setReplyText}
+          onReply={onReply}
+          onReaction={onReaction}
+        />)}
+      </div>}
+    </div>
+  </div>;
+}
+
 function VideoPage() {
   const { id } = useParams();
   const { user } = useAuth();
   const [data, setData] = useState<any>(null);
-  const [comments, setComments] = useState<any[]>([]);
+  const [comments, setComments] = useState<CommentT[]>([]);
   const [text, setText] = useState('');
+  const [replyText, setReplyText] = useState('');
+  const [replyingTo, setReplyingTo] = useState<string | null>(null);
+  const [commentSort, setCommentSort] = useState<'top' | 'new'>('top');
   const [error, setError] = useState('');
-  const load = () => Promise.all([api(`/api/videos/${id}`), api(`/api/videos/${id}/comments`)]).then(([a, b]: any) => { setData(a); setComments(b.comments); }).catch(e => setError(e.message));
-  useEffect(() => { void load(); }, [id]);
+
+  const load = () => Promise.all([api(`/api/videos/${id}`), api(`/api/videos/${id}/comments`)]).then(([a, b]: any) => {
+    setData(a);
+    setComments(b.comments);
+  }).catch(e => setError(e.message));
+  useEffect(() => { void load(); }, [id, user?.id]);
+
   if (error) return <div className="page"><ErrorBox message={error} /></div>;
   if (!data) return <PageLoader />;
+
   const v = data.video;
   const isOwner = !!user && user.id === v.creator_id;
-  const action = async (kind: string, body?: any) => {
+
+  const toggleVideoReaction = async (target: 'like' | 'dislike') => {
     if (!user) return location.assign('/auth');
+    const previous = data;
+    const oldReaction: 'like' | 'dislike' | 'none' = data.viewer.liked ? 'like' : data.viewer.disliked ? 'dislike' : 'none';
+    const nextReaction: 'like' | 'dislike' | 'none' = oldReaction === target ? 'none' : target;
+    let likes = Number(v.likes || 0);
+    let dislikes = Number(v.dislikes || 0);
+    if (oldReaction === 'like') likes = Math.max(0, likes - 1);
+    if (oldReaction === 'dislike') dislikes = Math.max(0, dislikes - 1);
+    if (nextReaction === 'like') likes += 1;
+    if (nextReaction === 'dislike') dislikes += 1;
+
+    setData((current: any) => current ? {
+      ...current,
+      video: { ...current.video, likes, dislikes },
+      viewer: { ...current.viewer, liked: nextReaction === 'like', disliked: nextReaction === 'dislike' }
+    } : current);
+
     try {
-      const result: any = await api(`/api/videos/${id}/${kind}`, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
-      if (kind === 'favorite') data.viewer.favorite = result.active;
-      if (kind === 'watch-later') data.viewer.watchLater = result.active;
-      if (kind === 'reaction') { data.viewer.liked = body.reaction === 'like'; data.viewer.disliked = body.reaction === 'dislike'; }
-      setData({ ...data });
-    } catch (e: any) { setError(e.message); }
+      const result: any = await api(`/api/videos/${id}/reaction`, { method: 'POST', body: JSON.stringify({ reaction: nextReaction }) });
+      setData((current: any) => current ? {
+        ...current,
+        video: { ...current.video, likes: result.likes, dislikes: result.dislikes },
+        viewer: { ...current.viewer, liked: result.liked, disliked: result.disliked }
+      } : current);
+    } catch (e: any) {
+      setData(previous);
+      setError(e.message);
+    }
   };
+
+  const toggleLibrary = async (kind: 'favorite' | 'watch-later') => {
+    if (!user) return location.assign('/auth');
+    const previous = data;
+    const key = kind === 'favorite' ? 'favorite' : 'watchLater';
+    const next = !data.viewer[key];
+    setData((current: any) => current ? {
+      ...current,
+      video: kind === 'favorite'
+        ? { ...current.video, favorites_count: Math.max(0, Number(current.video.favorites_count || 0) + (next ? 1 : -1)) }
+        : current.video,
+      viewer: { ...current.viewer, [key]: next }
+    } : current);
+    try {
+      const result: any = await api(`/api/videos/${id}/${kind}`, { method: 'POST' });
+      setData((current: any) => current ? {
+        ...current,
+        video: kind === 'favorite' ? { ...current.video, favorites_count: result.favoritesCount } : current.video,
+        viewer: { ...current.viewer, [key]: result.active }
+      } : current);
+    } catch (e: any) {
+      setData(previous);
+      setError(e.message);
+    }
+  };
+
+  const toggleFollow = async () => {
+    if (!user) return location.assign('/auth');
+    const previous = data;
+    const next = !data.viewer.following;
+    setData((current: any) => current ? {
+      ...current,
+      video: { ...current.video, followers: Math.max(0, Number(current.video.followers || 0) + (next ? 1 : -1)) },
+      viewer: { ...current.viewer, following: next }
+    } : current);
+    try {
+      const result: any = await api(`/api/creators/${v.creator_id}/follow`, { method: 'POST' });
+      setData((current: any) => current ? {
+        ...current,
+        video: { ...current.video, followers: result.followers },
+        viewer: { ...current.viewer, following: result.following }
+      } : current);
+    } catch (e: any) {
+      setData(previous);
+      setError(e.message);
+    }
+  };
+
+  const addCommentToState = (comment: CommentT) => {
+    setComments(current => [comment, ...current]);
+    setData((current: any) => current ? {
+      ...current,
+      video: { ...current.video, comments_count: Number(current.video.comments_count || 0) + 1 }
+    } : current);
+  };
+
   const comment = async (event: FormEvent) => {
     event.preventDefault();
     if (!text.trim()) return;
-    try { const result: any = await api(`/api/videos/${id}/comments`, { method: 'POST', body: JSON.stringify({ body: text }) }); setComments([result.comment, ...comments]); setText(''); }
-    catch (e: any) { setError(e.message); }
+    try {
+      const result: any = await api(`/api/videos/${id}/comments`, { method: 'POST', body: JSON.stringify({ body: text }) });
+      addCommentToState(result.comment);
+      setText('');
+    } catch (e: any) { setError(e.message); }
   };
+
+  const reply = async (target: CommentT) => {
+    if (!replyText.trim()) return;
+    try {
+      const result: any = await api(`/api/videos/${id}/comments`, { method: 'POST', body: JSON.stringify({ body: replyText, parentId: target.id }) });
+      addCommentToState(result.comment);
+      setReplyText('');
+      setReplyingTo(null);
+    } catch (e: any) { setError(e.message); }
+  };
+
+  const commentReaction = async (comment: CommentT, reaction: 'like' | 'dislike') => {
+    if (!user) return location.assign('/auth');
+    const oldReaction = comment.viewer_reaction || 'none';
+    const nextReaction: 'like' | 'dislike' | 'none' = oldReaction === reaction ? 'none' : reaction;
+    const snapshot = comments;
+    setComments(current => current.map(item => {
+      if (item.id !== comment.id) return item;
+      let likes = Number(item.likes || 0);
+      let dislikes = Number(item.dislikes || 0);
+      if (oldReaction === 'like') likes = Math.max(0, likes - 1);
+      if (oldReaction === 'dislike') dislikes = Math.max(0, dislikes - 1);
+      if (nextReaction === 'like') likes += 1;
+      if (nextReaction === 'dislike') dislikes += 1;
+      return { ...item, likes, dislikes, viewer_reaction: nextReaction };
+    }));
+    try {
+      const result: any = await api(`/api/comments/${comment.id}/reaction`, { method: 'POST', body: JSON.stringify({ reaction: nextReaction }) });
+      setComments(current => current.map(item => item.id === comment.id ? {
+        ...item,
+        likes: result.likes,
+        dislikes: result.dislikes,
+        viewer_reaction: result.reaction
+      } : item));
+    } catch (e: any) {
+      setComments(snapshot);
+      setError(e.message);
+    }
+  };
+
+  const repliesByParent = comments.reduce<Record<string, CommentT[]>>((acc, item) => {
+    if (!item.parent_id) return acc;
+    (acc[item.parent_id] ||= []).push(item);
+    return acc;
+  }, {});
+  Object.values(repliesByParent).forEach(items => items.sort((a, b) => new Date(a.created_at).getTime() - new Date(b.created_at).getTime()));
+  const topComments = comments.filter(item => !item.parent_id).sort((a, b) => {
+    if (Number(b.pinned) !== Number(a.pinned)) return Number(b.pinned) - Number(a.pinned);
+    if (commentSort === 'new') return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+    const score = (item: CommentT) => Number(item.likes || 0) - Number(item.dislikes || 0);
+    return score(b) - score(a) || new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+  });
+
   return <div className="page video-page"><div className="watch-layout"><div className="watch-main">
     <VideoPlayer
       url={v.video_url}
@@ -526,20 +765,36 @@ function VideoPage() {
       <Link to={`/creator/${v.username}`} className="creator-info"><img src={v.creator_avatar} /><div><strong>{v.creator_name}</strong><span>{fmt(v.followers)} подписчиков</span></div></Link>
       {isOwner
         ? <Link className="primary owner-stats-link" to={`/studio/videos/${v.id}/analytics`}><BarChart3 />Статистика видео</Link>
-        : <button className={data.viewer.following ? 'secondary' : 'primary'} onClick={async () => { if (!user) return location.assign('/auth'); const result: any = await api(`/api/creators/${v.creator_id}/follow`, { method: 'POST' }); data.viewer.following = result.following; setData({ ...data }); }}><UserPlus />{data.viewer.following ? 'Вы подписаны' : 'Подписаться'}</button>}
+        : <button className={data.viewer.following ? 'secondary' : 'primary'} onClick={() => void toggleFollow()}><UserPlus />{data.viewer.following ? 'Вы подписаны' : 'Подписаться'}</button>}
       <div className="watch-actions">
-        <button className={data.viewer.liked ? 'selected' : ''} onClick={() => action('reaction', { reaction: data.viewer.liked ? 'none' : 'like' })}><ThumbsUp />{fmt(v.likes)}</button>
-        <button className={data.viewer.disliked ? 'selected' : ''} onClick={() => action('reaction', { reaction: data.viewer.disliked ? 'none' : 'dislike' })}><ThumbsDown /></button>
-        <button className={data.viewer.favorite ? 'selected' : ''} onClick={() => action('favorite')}><Heart />Избранное</button>
-        <button className={data.viewer.watchLater ? 'selected' : ''} onClick={() => action('watch-later')}><Clock3 />Позже</button>
+        <button className={data.viewer.liked ? 'selected' : ''} onClick={() => void toggleVideoReaction('like')}><ThumbsUp />{fmt(v.likes)}</button>
+        <button className={data.viewer.disliked ? 'selected' : ''} onClick={() => void toggleVideoReaction('dislike')}><ThumbsDown />{v.dislikes > 0 ? fmt(v.dislikes) : ''}</button>
+        <button className={data.viewer.favorite ? 'selected' : ''} onClick={() => void toggleLibrary('favorite')}><Heart />Избранное</button>
+        <button className={data.viewer.watchLater ? 'selected' : ''} onClick={() => void toggleLibrary('watch-later')}><Clock3 />Позже</button>
         <PlaylistPicker videoId={v.id} />
         <button onClick={async () => { if (!user) return location.assign('/auth'); const reason = prompt('Причина жалобы?'); if (reason) await api('/api/reports', { method: 'POST', body: JSON.stringify({ targetType: 'video', targetId: v.id, reason }) }); }}><Flag /></button>
       </div>
     </div>
     <div className="description-box"><p>{v.description}</p></div>
-    <section className="comments"><SectionTitle icon={<MessageCircle />} title={`Комментарии · ${fmt(comments.length)}`} />
-      {user ? <form className="comment-form" onSubmit={comment}><img src={user.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${user.username}`} /><textarea value={text} onChange={e => setText(e.target.value)} placeholder="Напиши что-нибудь по делу. Желательно :)" /><button className="primary">Отправить</button></form> : <Link className="login-hint" to="/auth">Войдите, чтобы комментировать</Link>}
-      <div>{comments.map(c => <div className={`comment ${c.parent_id ? 'reply' : ''}`} key={c.id}><img src={c.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${c.username}`} /><div><strong>{c.display_name}{c.pinned && <span className="tag">закреплено</span>}</strong><p>{c.body}</p><small>{date(c.created_at)} · ♥ {c.likes}</small></div></div>)}</div>
+    <section className="comments">
+      <div className="comments-heading">
+        <SectionTitle icon={<MessageCircle />} title={`Комментарии · ${fmt(v.comments_count ?? comments.length)}`} />
+        <div className="comment-sort segmented"><button className={commentSort === 'top' ? 'on' : ''} onClick={() => setCommentSort('top')}>Лучшие</button><button className={commentSort === 'new' ? 'on' : ''} onClick={() => setCommentSort('new')}>Новые</button></div>
+      </div>
+      {user ? <form className="comment-form" onSubmit={comment}><img src={user.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${user.username}`} /><textarea value={text} onChange={e => setText(e.target.value)} placeholder="Напиши что-нибудь по делу. Желательно :)" maxLength={2000} /><button className="primary">Отправить</button></form> : <Link className="login-hint" to="/auth">Войдите, чтобы комментировать</Link>}
+      <div className="comment-list">{topComments.map(c => <CommentCard
+        key={c.id}
+        comment={c}
+        replies={repliesByParent[c.id] || []}
+        user={user}
+        replyingTo={replyingTo}
+        replyText={replyText}
+        setReplyingTo={setReplyingTo}
+        setReplyText={setReplyText}
+        onReply={reply}
+        onReaction={commentReaction}
+      />)}</div>
+      {!topComments.length && <div className="empty compact">Комментариев пока нет. Можно оставить первый.</div>}
     </section>
   </div><aside className="related"><h3>Дальше</h3>{data.related.map((r: VideoT) => <VideoCard key={r.id} v={r} />)}</aside></div></div>;
 }
@@ -558,10 +813,27 @@ function StreamPage() {
 }
 
 function CreatorPage() {
-  const { username } = useParams(); const [data, setData] = useState<any>(null);
-  useEffect(() => { api(`/api/creator/${username}`).then(setData); }, [username]);
+  const { username } = useParams();
+  const { user } = useAuth();
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState('');
+  useEffect(() => { api(`/api/creator/${username}`).then(setData).catch((e: any) => setError(e.message)); }, [username, user?.id]);
+  if (error) return <div className="page"><ErrorBox message={error} /></div>;
   if (!data) return <PageLoader />;
-  return <div><div className="creator-banner" style={{ backgroundImage: `url(${data.creator.banner_url || 'https://picsum.photos/seed/banner/1600/350'})` }} /><div className="page creator-page"><div className="creator-profile"><img src={data.creator.avatar_url} /><div><h1>{data.creator.display_name}</h1><p>@{data.creator.username} · {fmt(data.creator.followers)} подписчиков</p><span>{data.creator.bio}</span></div></div><SectionTitle icon={<Video />} title="Видео автора" /><VideoGrid videos={data.videos} />{data.playlists?.length > 0 && <><SectionTitle icon={<ListVideo />} title="Плейлисты" /><div className="playlist-grid">{data.playlists.map((p: any) => <Link className="playlist-card" to={`/playlist/${p.id}`} key={p.id}><ListVideo /><strong>{p.title}</strong><span>{p.item_count} видео</span></Link>)}</div></>}</div></div>;
+  const follow = async () => {
+    if (!user) return location.assign('/auth');
+    const previous = data;
+    const next = !data.viewer.following;
+    setData((current: any) => current ? { ...current, creator: { ...current.creator, followers: Math.max(0, Number(current.creator.followers || 0) + (next ? 1 : -1)) }, viewer: { ...current.viewer, following: next } } : current);
+    try {
+      const result: any = await api(`/api/creators/${data.creator.id}/follow`, { method: 'POST' });
+      setData((current: any) => current ? { ...current, creator: { ...current.creator, followers: result.followers }, viewer: { ...current.viewer, following: result.following } } : current);
+    } catch (e: any) {
+      setData(previous);
+      setError(e.message);
+    }
+  };
+  return <div><div className="creator-banner" style={{ backgroundImage: `url(${data.creator.banner_url || 'https://picsum.photos/seed/banner/1600/350'})` }} /><div className="page creator-page"><div className="creator-profile"><img src={data.creator.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${data.creator.username}`} /><div><h1>{data.creator.display_name}</h1><p>@{data.creator.username} · {fmt(data.creator.followers)} подписчиков</p><span>{data.creator.bio}</span></div><div className="creator-profile-actions">{data.viewer?.isOwner ? <Link className="secondary" to="/me?tab=settings"><Settings />Настроить профиль</Link> : <button className={data.viewer?.following ? 'secondary' : 'primary'} onClick={() => void follow()}><UserPlus />{data.viewer?.following ? 'Вы подписаны' : 'Подписаться'}</button>}</div></div><SectionTitle icon={<Video />} title="Видео автора" /><VideoGrid videos={data.videos} />{data.playlists?.length > 0 && <><SectionTitle icon={<ListVideo />} title="Плейлисты" /><div className="playlist-grid">{data.playlists.map((p: any) => <Link className="playlist-card" to={`/playlist/${p.id}`} key={p.id}><ListVideo /><strong>{p.title}</strong><span>{p.item_count} видео</span></Link>)}</div></>}</div></div>;
 }
 
 function SearchPage() {
@@ -642,6 +914,7 @@ function notificationTitle(item: any) {
     new_video: 'Новое видео',
     new_follower: 'Новый подписчик',
     comment: 'Новый комментарий',
+    comment_reply: 'Ответ на комментарий',
     video_queued: 'Видео в очереди',
     video_ready: 'Видео готово',
     processing_warning: 'Проблема обработки',
@@ -685,10 +958,10 @@ function ProfileSettings({ user, onSaved }: { user: User; onSaved: () => Promise
   const [message, setMessage] = useState('');
   const save = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault(); const form = new FormData(event.currentTarget);
-    try { await api('/api/me/profile', { method: 'PATCH', body: JSON.stringify({ displayName: form.get('displayName'), bio: form.get('bio'), avatarUrl: form.get('avatarUrl'), bannerUrl: form.get('bannerUrl') }) }); setMessage('Профиль обновлён.'); await onSaved(); }
+    try { await api('/api/me/profile', { method: 'PATCH', body: JSON.stringify({ displayName: form.get('displayName'), bio: form.get('bio'), avatarUrl: form.get('avatarUrl'), bannerUrl: form.get('bannerUrl'), commentNameMode: form.get('commentNameMode') }) }); setMessage('Профиль обновлён.'); await onSaved(); }
     catch (e: any) { setMessage(e.message); }
   };
-  return <><SectionTitle icon={<Settings />} title="Профиль и настройки" />{message && <div className="notice">{message}</div>}<form className="profile-settings panel" onSubmit={save}><label>Отображаемое имя<input name="displayName" defaultValue={user.display_name} required maxLength={40} /></label><label>Bio<textarea name="bio" defaultValue={user.bio} rows={4} maxLength={500} /></label><label>Avatar URL<input name="avatarUrl" defaultValue={user.avatar_url} placeholder="https://..." /></label><label>Banner URL<input name="bannerUrl" defaultValue={user.banner_url} placeholder="https://..." /></label><button className="primary"><Save />Сохранить</button></form></>;
+  return <><SectionTitle icon={<Settings />} title="Профиль и настройки" />{message && <div className="notice">{message}</div>}<form className="profile-settings panel" onSubmit={save}><label>Отображаемое имя<input name="displayName" defaultValue={user.display_name} required maxLength={40} /></label><label>Bio<textarea name="bio" defaultValue={user.bio} rows={4} maxLength={500} /></label><label>Avatar URL<input name="avatarUrl" defaultValue={user.avatar_url} placeholder="https://..." /></label><label>Banner URL<input name="bannerUrl" defaultValue={user.banner_url} placeholder="https://..." /></label><label>Имя в комментариях<select name="commentNameMode" defaultValue={user.comment_name_mode || 'display_name'}><option value="display_name">Отображаемое имя</option><option value="username">@username</option></select><small>Ты сам выбираешь, что остальные увидят рядом с твоими комментариями.</small></label><button className="primary"><Save />Сохранить</button></form></>;
 }
 
 type UploadPhase = 'idle' | 'checking' | 'ready' | 'uploading' | 'queued' | 'success' | 'error';

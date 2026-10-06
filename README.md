@@ -449,3 +449,18 @@ APP_ORIGINS=https://test.example.com,https://nekostream.example.com
 ```
 
 `ALLOWED_ORIGINS` is still accepted as a backwards-compatible alias for older `.env` files, but `APP_ORIGINS` is preferred.
+
+## NekoStream 6.3.0 — social UI
+
+This release moves video interactions away from page-reload behavior:
+
+- video likes/dislikes update immediately and reconcile with server counts;
+- subscriptions update the button and follower count without a reload;
+- favorites/watch-later update immediately;
+- comments support replies in compact one-level threads;
+- comments support like/dislike reactions with optimistic UI;
+- users can choose whether comments display their display name or `@username`;
+- comment sorting supports `Лучшие` and `Новые`;
+- reply notifications identify the replying user.
+
+Database changes are additive. Existing users default to `display_name`, and existing comments default to `0` dislikes.

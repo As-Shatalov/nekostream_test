@@ -21,6 +21,7 @@ CREATE TABLE IF NOT EXISTS users (
   avatar_url TEXT NOT NULL DEFAULT '',
   banner_url TEXT NOT NULL DEFAULT '',
   bio TEXT NOT NULL DEFAULT '',
+  comment_name_mode TEXT NOT NULL DEFAULT 'display_name' CHECK(comment_name_mode IN ('display_name','username')),
   role TEXT NOT NULL DEFAULT 'user' CHECK(role IN ('user','moderator','admin')),
   suspended_until TEXT,
   banned_at TEXT,
@@ -169,6 +170,7 @@ CREATE TABLE IF NOT EXISTS comments (
   parent_id TEXT REFERENCES comments(id) ON DELETE CASCADE,
   body TEXT NOT NULL,
   likes INTEGER NOT NULL DEFAULT 0,
+  dislikes INTEGER NOT NULL DEFAULT 0,
   hidden INTEGER NOT NULL DEFAULT 0,
   pinned INTEGER NOT NULL DEFAULT 0,
   created_at TEXT NOT NULL
@@ -176,6 +178,13 @@ CREATE TABLE IF NOT EXISTS comments (
 CREATE INDEX IF NOT EXISTS idx_comments_video ON comments(video_id, created_at DESC);
 
 CREATE TABLE IF NOT EXISTS comment_likes (
+  user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  comment_id TEXT NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
+  created_at TEXT NOT NULL,
+  PRIMARY KEY(user_id, comment_id)
+);
+
+CREATE TABLE IF NOT EXISTS comment_dislikes (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   comment_id TEXT NOT NULL REFERENCES comments(id) ON DELETE CASCADE,
   created_at TEXT NOT NULL,
@@ -401,6 +410,8 @@ addColumn('bug_reports', "console_log TEXT NOT NULL DEFAULT ''");
 addColumn('bug_reports', "app_version TEXT NOT NULL DEFAULT ''");
 addColumn('bug_reports', "fixed_in_version TEXT NOT NULL DEFAULT ''");
 addColumn('bug_reports', "linked_commit TEXT NOT NULL DEFAULT ''");
+addColumn('users', "comment_name_mode TEXT NOT NULL DEFAULT 'display_name'");
+addColumn('comments', "dislikes INTEGER NOT NULL DEFAULT 0");
 
 addColumn('video_views', "viewer_key TEXT NOT NULL DEFAULT ''");
 addColumn('video_views', "current_position REAL NOT NULL DEFAULT 0");
