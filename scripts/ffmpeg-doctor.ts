@@ -1,0 +1,90 @@
+import 'dotenv/config';
+import { spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+
+const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
+const ffprobe = process.env.FFPROBE_PATH || 'ffprobe';
+
+function run(bin: string, args: string[], label: string) {
+  const result = spawnSync(bin, args, {
+    encoding: 'utf8',
+    windowsHide: true,
+    shell: false
+  });
+
+  if (result.error) {
+    throw new Error(`${label}: ${result.error.message}`);
+  }
+
+  if (result.status !== 0) {
+    throw new Error(`${label}: код ${result.status}\n${String(result.stderr || '').slice(-2500)}`);
+  }
+
+  return `${result.stdout || ''}${result.stderr || ''}`;
+}
+
+function assertIncludes(haystack: string, needle: string, label: string) {
+  if (!haystack.includes(needle)) throw new Error(`${label}: не найден ${needle}`);
+}
+
+console.log('NekoStream FFmpeg doctor');
+console.log('------------------------');
+
+const ffmpegVersion = run(ffmpeg, ['-version'], 'FFmpeg');
+const ffprobeVersion = run(ffprobe, ['-version'], 'FFprobe');
+console.log(`✓ ${ffmpegVersion.split(/\r?\n/)[0]}`);
+console.log(`✓ ${ffprobeVersion.split(/\r?\n/)[0]}`);
+
+const encoders = run(ffmpeg, ['-hide_banner', '-encoders'], 'Список энкодеров');
+assertIncludes(encoders, 'libx264', 'H.264 encoder');
+assertIncludes(encoders, ' aac ', 'AAC encoder');
+console.log('✓ libx264 доступен');
+console.log('✓ AAC доступен');
+
+for (const optional of ['h264_nvenc', 'h264_qsv', 'h264_amf']) {
+  if (encoders.includes(optional)) console.log(`• найден аппаратный кандидат: ${optional}`);
+}
+
+const work = mkdtempSync(join(tmpdir(), 'nekostream-ffmpeg-'));
+try {
+  const playlist = join(work, 'index.m3u8');
+  const segment = join(work, 'seg_%03d.ts');
+
+  // 1280x720 -> 854x480 is the exact family of input that previously produced
+  // the broken 853x480 output when force_original_aspect_ratio was combined with -2.
+  run(ffmpeg, [
+    '-y', '-hide_banner', '-loglevel', 'error',
+    '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=2',
+    '-f', 'lavfi', '-i', 'sine=frequency=880:sample_rate=48000:duration=2',
+    '-map', '0:v:0', '-map', '1:a:0',
+    '-vf', 'scale=-2:480:flags=lanczos,setsar=1',
+    '-c:v', 'libx264', '-preset', 'veryfast', '-profile:v', 'main', '-pix_fmt', 'yuv420p',
+    '-b:v', '1100k', '-maxrate', '1650k', '-bufsize', '1650k',
+    '-g', '120', '-keyint_min', '120', '-sc_threshold', '0',
+    '-force_key_frames', 'expr:gte(t,n_forced*4)',
+    '-c:a', 'aac', '-b:a', '128k', '-ar', '48000', '-ac', '2',
+    '-hls_time', '4', '-hls_list_size', '0', '-hls_playlist_type', 'vod',
+    '-hls_flags', 'independent_segments',
+    '-hls_segment_filename', segment,
+    playlist
+  ], 'Тестовый HLS encode');
+
+  const probe = run(ffprobe, [
+    '-v', 'error',
+    '-select_streams', 'v:0',
+    '-show_entries', 'stream=width,height,pix_fmt,codec_name',
+    '-of', 'default=noprint_wrappers=1',
+    playlist
+  ], 'Проверка HLS результата');
+
+  assertIncludes(probe, 'width=854', 'Ширина тестового 480p');
+  assertIncludes(probe, 'height=480', 'Высота тестового 480p');
+  console.log('✓ тест 1280×720 → 854×480 HLS прошёл');
+  console.log('✓ нечётная ширина 853 больше не воспроизводится');
+} finally {
+  rmSync(work, { recursive: true, force: true });
+}
+
+console.log('\nFFmpeg готов к работе с NekoStream.');

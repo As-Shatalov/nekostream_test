@@ -1,0 +1,1036 @@
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type DragEvent,
+  type FormEvent,
+  type ReactNode
+} from 'react';
+import {
+  Link,
+  Navigate,
+  Outlet,
+  Route,
+  Routes,
+  useLocation,
+  useNavigate,
+  useParams,
+  useSearchParams
+} from 'react-router-dom';
+import Hls from 'hls.js';
+import { api, date, fmt, uploadForm } from './api.ts';
+import {
+  AlertTriangle,
+  BarChart3,
+  Bell,
+  Bookmark,
+  Bug,
+  CheckCircle2,
+  ChevronDown,
+  Clock3,
+  Crown,
+  Edit3,
+  Eye,
+  FileVideo2,
+  Flag,
+  FolderPlus,
+  Heart,
+  History,
+  Home,
+  ImageIcon,
+  Library,
+  ListVideo,
+  LoaderCircle,
+  LogIn,
+  Mail,
+  Menu,
+  MessageCircle,
+  Moon,
+  Play,
+  Radio,
+  RefreshCw,
+  Save,
+  Search,
+  Settings,
+  Shield,
+  Sparkles,
+  Sun,
+  Tag,
+  ThumbsDown,
+  ThumbsUp,
+  Upload,
+  User as UserIcon,
+  UserPlus,
+  Users,
+  Video,
+  X
+} from 'lucide-react';
+
+type User = {
+  id: string;
+  email: string;
+  username: string;
+  display_name: string;
+  avatar_url: string;
+  banner_url: string;
+  bio: string;
+  role: 'user' | 'moderator' | 'admin';
+};
+
+type TagT = { id?: string; name: string; slug?: string; source?: string };
+type VideoT = {
+  id: string;
+  creator_id: string;
+  title: string;
+  description: string;
+  video_url: string;
+  original_video_url?: string;
+  hls_master_url?: string;
+  thumbnail_url: string;
+  category: string;
+  views: number;
+  likes: number;
+  dislikes: number;
+  favorites_count: number;
+  comments_count: number;
+  published_at: string;
+  username: string;
+  creator_name: string;
+  creator_avatar: string;
+  status?: string;
+  visibility?: string;
+  duration_seconds?: number;
+  why_recommended?: string;
+  recommendation_score?: number;
+  tags?: TagT[];
+  processing_progress?: number;
+  processing_stage?: string;
+  processing_error?: string | null;
+  queuePosition?: number | null;
+  job?: any;
+};
+type CategoryT = { id: string; slug: string; name: string; description?: string; active?: number };
+type AuthCtx = { user: User | null; loading: boolean; refresh: () => Promise<void>; logout: () => Promise<void> };
+
+const AuthContext = createContext<AuthCtx>({ user: null, loading: true, refresh: async () => {}, logout: async () => {} });
+const useAuth = () => useContext(AuthContext);
+const fallbackCategories = ['Anime', 'Games', 'Music', 'Tech', 'Art', 'Education', 'IRL'];
+
+function App() {
+  const [user, setUser] = useState<User | null>(null);
+  const [loading, setLoading] = useState(true);
+  const refresh = async () => {
+    try {
+      const result = await api<{ user: User | null }>('/api/auth/me');
+      setUser(result.user);
+    } finally {
+      setLoading(false);
+    }
+  };
+  const logout = async () => {
+    await api('/api/auth/logout', { method: 'POST' });
+    setUser(null);
+  };
+  useEffect(() => { void refresh(); }, []);
+
+  return (
+    <AuthContext.Provider value={{ user, loading, refresh, logout }}>
+      <Routes>
+        <Route element={<Shell />}>
+          <Route index element={<HomePage />} />
+          <Route path="/top" element={<TopPage />} />
+          <Route path="/live" element={<LivePage />} />
+          <Route path="/stream/:id" element={<StreamPage />} />
+          <Route path="/video/:id" element={<VideoPage />} />
+          <Route path="/creator/:username" element={<CreatorPage />} />
+          <Route path="/search" element={<SearchPage />} />
+          <Route path="/playlist/:id" element={<PlaylistPage />} />
+          <Route path="/me" element={<Protected><MePage /></Protected>} />
+          <Route path="/favorites" element={<Protected><LibraryPage kind="favorites" /></Protected>} />
+          <Route path="/watch-later" element={<Protected><LibraryPage kind="watch-later" /></Protected>} />
+          <Route path="/history" element={<Protected><LibraryPage kind="history" /></Protected>} />
+          <Route path="/studio" element={<Protected><StudioPage /></Protected>} />
+          <Route path="/studio/videos/:id/analytics" element={<Protected><VideoAnalyticsPage /></Protected>} />
+          <Route path="/bug-report" element={<Protected><BugReportPage /></Protected>} />
+          <Route path="/moderation" element={<Role roles={['moderator', 'admin']}><ModerationPage /></Role>} />
+          <Route path="/admin" element={<Role roles={['admin']}><AdminPage /></Role>} />
+          <Route path="/squads" element={<SquadsPage />} />
+          <Route path="*" element={<NotFound />} />
+        </Route>
+        <Route path="/auth" element={<AuthPage />} />
+      </Routes>
+    </AuthContext.Provider>
+  );
+}
+
+function Protected({ children }: { children: ReactNode }) {
+  const { user, loading } = useAuth();
+  if (loading) return <PageLoader />;
+  return user ? <>{children}</> : <Navigate to="/auth" replace />;
+}
+function Role({ children, roles }: { children: ReactNode; roles: User['role'][] }) {
+  const { user, loading } = useAuth();
+  if (loading) return <PageLoader />;
+  return user && roles.includes(user.role) ? <>{children}</> : <Navigate to="/" replace />;
+}
+
+function Shell() {
+  const { user, logout } = useAuth();
+  const nav = useNavigate();
+  const loc = useLocation();
+  const [q, setQ] = useState('');
+  const [dark, setDark] = useState(() => localStorage.getItem('theme') === 'dark');
+  const [mobile, setMobile] = useState(false);
+  const [unread, setUnread] = useState(0);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? 'dark' : 'light';
+    localStorage.setItem('theme', dark ? 'dark' : 'light');
+  }, [dark]);
+  useEffect(() => {
+    if (!user) { setUnread(0); return; }
+    api<any>('/api/me/summary').then(r => setUnread(r.counts.notifications)).catch(() => {});
+  }, [user, loc.pathname]);
+
+  const submit = (event: FormEvent) => {
+    event.preventDefault();
+    if (q.trim()) nav(`/search?q=${encodeURIComponent(q.trim())}`);
+  };
+  const active = (path: string) => loc.pathname === path ? 'active' : '';
+
+  return <div className="app-shell">
+    <header className="topbar">
+      <Link to="/" className="brand"><img className="brand-logo" src="/nekostream-logo.png" alt="" /><span>NekoStream</span><b>β</b></Link>
+      <nav className="desktop-nav">
+        <Link className={active('/')} to="/"><Home />Главная</Link>
+        <Link className={active('/top')} to="/top"><Sparkles />Топ</Link>
+        <Link className={active('/live')} to="/live"><Radio />Стримы</Link>
+        <Link className={active('/squads')} to="/squads"><Users />Сквады</Link>
+      </nav>
+      <form className="searchbar" onSubmit={submit}><Search /><input value={q} onChange={e => setQ(e.target.value)} placeholder="Видео, авторы, теги..." /><button>Найти</button></form>
+      <div className="top-actions">
+        <button className="icon-btn" onClick={() => setDark(!dark)}>{dark ? <Sun /> : <Moon />}</button>
+        {user ? <>
+          <Link className="icon-btn bug-button" to={`/bug-report?from=${encodeURIComponent(loc.pathname + loc.search)}`} title="Сообщить об ошибке"><Bug /></Link>
+          <Link className="icon-btn notification-button" to="/me?tab=notifications" title="Уведомления"><Bell />{unread > 0 && <b>{unread > 99 ? '99+' : unread}</b>}</Link>
+          <Link className="icon-btn" to="/studio" title="Creator Studio"><Upload /></Link>
+          {(user.role === 'moderator' || user.role === 'admin') && <Link className="icon-btn mod" to="/moderation"><Shield /></Link>}
+          {user.role === 'admin' && <Link className="icon-btn admin" to="/admin"><Crown /></Link>}
+          <div className="user-pill">
+            <Link to="/me"><img src={user.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${user.username}`} /><span>{user.display_name}</span></Link>
+            <button onClick={logout}>Выйти</button>
+          </div>
+        </> : <Link className="primary small" to="/auth"><LogIn />Войти</Link>}
+        <button className="icon-btn mobile-menu" onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</button>
+      </div>
+    </header>
+    {mobile && <div className="mobile-drawer">
+      <Link to="/">Главная</Link><Link to="/top">Топ</Link><Link to="/live">Стримы</Link><Link to="/squads">Сквады</Link>
+      {user && <><Link to="/me">Мой NekoStream</Link><Link to="/studio">Студия</Link><Link to={`/bug-report?from=${encodeURIComponent(loc.pathname + loc.search)}`}>Сообщить об ошибке</Link></>}
+    </div>}
+    <main><Outlet /></main>
+    <nav className="bottom-nav">
+      <Link to="/"><Home /><span>Главная</span></Link>
+      <Link to="/live"><Radio /><span>Стримы</span></Link>
+      <Link to="/studio"><Upload /><span>Студия</span></Link>
+      {user ? <Link to="/me"><UserIcon /><span>Моё</span></Link> : <Link to="/auth"><LogIn /><span>Войти</span></Link>}
+    </nav>
+  </div>;
+}
+
+function PageLoader() { return <div className="page-center"><div className="loader" /><span>Загрузка…</span></div>; }
+function ErrorBox({ message }: { message: string }) { return <div className="error-box">{message}</div>; }
+function SectionTitle({ icon, title, sub, more }: { icon?: ReactNode; title: string; sub?: string; more?: string }) {
+  return <div className="section-title"><div><h2>{icon}{title}</h2>{sub && <p>{sub}</p>}</div>{more && <Link to={more}>Смотреть всё →</Link>}</div>;
+}
+
+function VideoCard({ v, rank }: { v: VideoT; rank?: number }) {
+  return <Link to={`/video/${v.id}`} className="video-card">
+    <div className="thumb-wrap">{rank && <span className={`rank r${rank}`}>{rank}</span>}<img src={v.thumbnail_url} loading="lazy" /><span className="duration">{v.category}</span><span className="play-hover"><Play /></span></div>
+    <div className="video-meta"><img className="avatar" src={v.creator_avatar || `https://api.dicebear.com/9.x/thumbs/svg?seed=${v.username}`} /><div><h3>{v.title}</h3><p>{v.creator_name}</p><div className="metrics"><span><Eye />{fmt(v.views)}</span><span><MessageCircle />{fmt(v.comments_count)}</span><span>{date(v.published_at)}</span></div>{v.tags && v.tags.length > 0 && <div className="mini-tags">{v.tags.slice(0, 3).map(tag => <span key={tag.name}>#{tag.name}</span>)}</div>}{v.why_recommended && <small className="why">{v.why_recommended}</small>}</div></div>
+  </Link>;
+}
+function VideoGrid({ videos, ranked = false }: { videos: VideoT[]; ranked?: boolean }) { return <div className="video-grid">{videos.map((v, i) => <VideoCard key={v.id} v={v} rank={ranked ? i + 1 : undefined} />)}</div>; }
+
+function HomePage() {
+  const [videos, setVideos] = useState<VideoT[]>([]);
+  const [top, setTop] = useState<VideoT[]>([]);
+  const [streams, setStreams] = useState<any[]>([]);
+  const [categories, setCategories] = useState<string[]>(fallbackCategories);
+  const [category, setCategory] = useState('Все');
+  const [error, setError] = useState('');
+  useEffect(() => {
+    Promise.all([api('/api/videos?sort=recommended'), api('/api/videos/top?window=7d'), api('/api/streams'), api('/api/meta/categories')])
+      .then(([a, b, c, meta]: any) => { setVideos(a.videos); setTop(b.videos.slice(0, 5)); setStreams(c.streams.filter((s: any) => s.status === 'live').slice(0, 4)); setCategories(meta.categories.map((x: CategoryT) => x.name)); })
+      .catch(e => setError(e.message));
+  }, []);
+  useEffect(() => {
+    api(`/api/videos?sort=recommended${category === 'Все' ? '' : `&category=${encodeURIComponent(category)}`}`).then((r: any) => setVideos(r.videos)).catch(() => {});
+  }, [category]);
+  const hero = videos[0];
+  return <div className="page home-page">{error && <ErrorBox message={error} />}
+    <section className="hero-grid">
+      <div className="hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(5,16,40,.92),rgba(5,16,40,.2)),url(${hero?.thumbnail_url || 'https://picsum.photos/seed/nekoh/1600/800'})` }}><div><span className="eyebrow">РЕКОМЕНДУЕМ СЕГОДНЯ</span><h1>{hero?.title || 'NekoStream'}</h1><p>{hero?.description || 'Видео, стримы и авторы в одном живом пространстве.'}</p>{hero && <Link className="primary" to={`/video/${hero.id}`}><Play />Смотреть</Link>}</div></div>
+      <div className="ranking"><div className="ranking-head"><span>🔥 Топ недели</span><Link to="/top">Все</Link></div>{top.slice(0, 5).map((v, i) => <Link to={`/video/${v.id}`} key={v.id}><b>{i + 1}</b><img src={v.thumbnail_url} /><div><strong>{v.title}</strong><span>{fmt(v.views)} просмотров</span></div></Link>)}</div>
+    </section>
+    <div className="category-row">{['Все', ...categories].map(c => <button key={c} className={category === c ? 'on' : ''} onClick={() => setCategory(c)}>{c}</button>)}</div>
+    {streams.length > 0 && <section><SectionTitle icon={<Radio />} title="Сейчас в эфире" sub="Живые стримы прямо сейчас" more="/live" /><div className="live-strip">{streams.map(s => <Link className="live-card" to={`/stream/${s.id}`} key={s.id}><div><img src={s.thumbnail_url} /><span className="live-badge">LIVE</span><span className="viewers"><Eye />{fmt(s.viewer_count)}</span></div><strong>{s.title}</strong><small>{s.creator_name} · {s.category}</small></Link>)}</div></section>}
+    <section><SectionTitle icon={<Sparkles />} title="Для тебя" sub="Смешиваем свежесть, интересы и активность зрителей" /><VideoGrid videos={videos} /></section>
+  </div>;
+}
+
+function TopPage() {
+  const [window, setWindow] = useState('7d');
+  const [videos, setVideos] = useState<VideoT[]>([]);
+  useEffect(() => { api(`/api/videos/top?window=${window}`).then((r: any) => setVideos(r.videos)); }, [window]);
+  return <div className="page"><SectionTitle icon={<Sparkles />} title="Топ видео" sub="Рейтинг учитывает просмотры и скорость набора аудитории" /><div className="segmented"><button onClick={() => setWindow('24h')} className={window === '24h' ? 'on' : ''}>24 часа</button><button onClick={() => setWindow('7d')} className={window === '7d' ? 'on' : ''}>7 дней</button><button onClick={() => setWindow('all')} className={window === 'all' ? 'on' : ''}>Всё время</button></div><VideoGrid videos={videos} ranked /></div>;
+}
+
+type PlayerLevel = { index: number; height: number; bitrate: number };
+function VideoPlayer({
+  url,
+  videoId,
+  variants = [],
+  onViewCounted
+}: {
+  url: string;
+  videoId?: string;
+  variants?: Array<{ height: number; bitrate: number }>;
+  onViewCounted?: (publicViews: number) => void;
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const session = useRef(crypto.randomUUID());
+  const watchedSeconds = useRef(0);
+  const lastMediaTime = useRef<number | null>(null);
+  const lastSentWatch = useRef(0);
+  const countedLocally = useRef(false);
+  const [levels, setLevels] = useState<PlayerLevel[]>([]);
+  const [quality, setQuality] = useState(-1);
+
+  useEffect(() => {
+    session.current = crypto.randomUUID();
+    watchedSeconds.current = 0;
+    lastMediaTime.current = null;
+    lastSentWatch.current = 0;
+    countedLocally.current = false;
+
+    const el = ref.current;
+    if (!el) return;
+    let hls: Hls | undefined;
+    setLevels([]);
+    setQuality(-1);
+
+    if (url.includes('.m3u8') && Hls.isSupported()) {
+      hls = new Hls({ enableWorker: true, startLevel: -1 });
+      hlsRef.current = hls;
+      hls.loadSource(url);
+      hls.attachMedia(el);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        const seen = new Set<number>();
+        const parsed = hls!.levels
+          .map((level, index) => ({ index, height: level.height || 0, bitrate: level.bitrate || 0 }))
+          .filter(level => {
+            if (level.height <= 0 || seen.has(level.height)) return false;
+            seen.add(level.height);
+            return true;
+          })
+          .sort((a, b) => b.height - a.height);
+        setLevels(parsed);
+      });
+    } else {
+      el.src = url;
+      hlsRef.current = null;
+    }
+
+    return () => {
+      hlsRef.current = null;
+      hls?.destroy();
+    };
+  }, [url, videoId]);
+
+  const selectQuality = (value: number) => {
+    setQuality(value);
+    if (hlsRef.current) hlsRef.current.currentLevel = value;
+  };
+
+  const sendWatchProgress = async (force = false) => {
+    const el = ref.current;
+    if (!el || !videoId) return;
+
+    const watched = Math.max(0, Math.floor(watchedSeconds.current));
+    if (watched <= 0) return;
+    if (!force && watched - lastSentWatch.current < 5 && !(watched >= 10 && lastSentWatch.current < 10)) return;
+
+    lastSentWatch.current = watched;
+
+    try {
+      const result: any = await api(`/api/videos/${videoId}/view`, {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId: session.current,
+          watchSeconds: watched,
+          currentTime: Math.max(0, el.currentTime || 0),
+          completion: el.duration ? Math.min(1, watchedSeconds.current / el.duration) : 0
+        })
+      });
+
+      if (result.countedView && !countedLocally.current) {
+        countedLocally.current = true;
+        onViewCounted?.(Number(result.publicViews || 0));
+      }
+    } catch {
+      // Playback should never stop because analytics failed.
+    }
+  };
+
+  const progress = () => {
+    const el = ref.current;
+    if (!el) return;
+
+    const current = Math.max(0, el.currentTime || 0);
+
+    if (el.paused || el.seeking || el.readyState < 2) {
+      lastMediaTime.current = current;
+      return;
+    }
+
+    if (lastMediaTime.current != null) {
+      const mediaDelta = current - lastMediaTime.current;
+      const rate = Math.max(0.25, el.playbackRate || 1);
+      const activeWatchDelta = mediaDelta / rate;
+
+      // Large jumps are seeks/stalls, not genuine watch time.
+      if (activeWatchDelta > 0 && activeWatchDelta <= 5) {
+        watchedSeconds.current += activeWatchDelta;
+      }
+    }
+
+    lastMediaTime.current = current;
+
+    const watched = Math.floor(watchedSeconds.current);
+    if (watched - lastSentWatch.current >= 5 || (watched >= 10 && lastSentWatch.current < 10)) {
+      void sendWatchProgress();
+    }
+  };
+
+  const sourceLabel = variants.length ? `${Math.max(...variants.map(v => Number(v.height) || 0))}p max` : 'Source';
+
+  return <div className="player-shell">
+    <video
+      ref={ref}
+      className="player"
+      controls
+      playsInline
+      onPlay={() => { lastMediaTime.current = ref.current?.currentTime ?? null; }}
+      onPause={() => { void sendWatchProgress(true); }}
+      onSeeking={() => { lastMediaTime.current = null; }}
+      onSeeked={() => { lastMediaTime.current = ref.current?.currentTime ?? null; }}
+      onEnded={() => { void sendWatchProgress(true); }}
+      onTimeUpdate={progress}
+    />
+    <div className="quality-menu" title="Качество видео">
+      <span>HD</span>
+      {levels.length > 0 ? <select value={quality} onChange={e => selectQuality(Number(e.target.value))}>
+        <option value={-1}>Auto</option>
+        {levels.map(level => <option key={level.index} value={level.index}>{level.height}p</option>)}
+      </select> : <span className="quality-source">{sourceLabel}</span>}
+    </div>
+  </div>;
+}
+
+function PlaylistPicker({ videoId }: { videoId: string }) {
+  const { user } = useAuth();
+  const [open, setOpen] = useState(false);
+  const [playlists, setPlaylists] = useState<any[]>([]);
+  const [message, setMessage] = useState('');
+  const toggle = async () => {
+    if (!user) return location.assign('/auth');
+    const next = !open; setOpen(next);
+    if (next) {
+      try { const result: any = await api('/api/me/playlists'); setPlaylists(result.playlists); }
+      catch (error: any) { setMessage(error.message); }
+    }
+  };
+  const add = async (id: string) => {
+    try { const result: any = await api(`/api/playlists/${id}/videos/${videoId}`, { method: 'POST' }); setMessage(result.active ? 'Добавлено в плейлист' : 'Удалено из плейлиста'); }
+    catch (error: any) { setMessage(error.message); }
+  };
+  return <div className="playlist-picker"><button onClick={toggle}><ListVideo />В плейлист<ChevronDown /></button>{open && <div className="playlist-popover"><strong>Сохранить в плейлист</strong>{playlists.length ? playlists.map(p => <button key={p.id} onClick={() => add(p.id)}>{p.title}<small>{p.item_count} видео</small></button>) : <Link to="/me?tab=playlists">Создать первый плейлист</Link>}{message && <small>{message}</small>}</div>}</div>;
+}
+
+function VideoPage() {
+  const { id } = useParams();
+  const { user } = useAuth();
+  const [data, setData] = useState<any>(null);
+  const [comments, setComments] = useState<any[]>([]);
+  const [text, setText] = useState('');
+  const [error, setError] = useState('');
+  const load = () => Promise.all([api(`/api/videos/${id}`), api(`/api/videos/${id}/comments`)]).then(([a, b]: any) => { setData(a); setComments(b.comments); }).catch(e => setError(e.message));
+  useEffect(() => { void load(); }, [id]);
+  if (error) return <div className="page"><ErrorBox message={error} /></div>;
+  if (!data) return <PageLoader />;
+  const v = data.video;
+  const isOwner = !!user && user.id === v.creator_id;
+  const action = async (kind: string, body?: any) => {
+    if (!user) return location.assign('/auth');
+    try {
+      const result: any = await api(`/api/videos/${id}/${kind}`, { method: 'POST', body: body ? JSON.stringify(body) : undefined });
+      if (kind === 'favorite') data.viewer.favorite = result.active;
+      if (kind === 'watch-later') data.viewer.watchLater = result.active;
+      if (kind === 'reaction') { data.viewer.liked = body.reaction === 'like'; data.viewer.disliked = body.reaction === 'dislike'; }
+      setData({ ...data });
+    } catch (e: any) { setError(e.message); }
+  };
+  const comment = async (event: FormEvent) => {
+    event.preventDefault();
+    if (!text.trim()) return;
+    try { const result: any = await api(`/api/videos/${id}/comments`, { method: 'POST', body: JSON.stringify({ body: text }) }); setComments([result.comment, ...comments]); setText(''); }
+    catch (e: any) { setError(e.message); }
+  };
+  return <div className="page video-page"><div className="watch-layout"><div className="watch-main">
+    <VideoPlayer
+      url={v.video_url}
+      videoId={v.id}
+      variants={data.variants || []}
+      onViewCounted={publicViews => setData((current: any) => current ? { ...current, video: { ...current.video, views: publicViews } } : current)}
+    />
+    <h1 className="video-title">{v.title}</h1>
+    <div className="watch-stats"><span><Eye />{fmt(v.views)} просмотров</span><span>{date(v.published_at)}</span><span className="tag">{v.category}</span></div>
+    {v.tags?.length > 0 && <div className="video-tags">{v.tags.map((tag: TagT) => <Link key={tag.name} to={`/search?q=${encodeURIComponent(tag.name)}`}>#{tag.name}</Link>)}</div>}
+    <div className="creator-row">
+      <Link to={`/creator/${v.username}`} className="creator-info"><img src={v.creator_avatar} /><div><strong>{v.creator_name}</strong><span>{fmt(v.followers)} подписчиков</span></div></Link>
+      {isOwner
+        ? <Link className="primary owner-stats-link" to={`/studio/videos/${v.id}/analytics`}><BarChart3 />Статистика видео</Link>
+        : <button className={data.viewer.following ? 'secondary' : 'primary'} onClick={async () => { if (!user) return location.assign('/auth'); const result: any = await api(`/api/creators/${v.creator_id}/follow`, { method: 'POST' }); data.viewer.following = result.following; setData({ ...data }); }}><UserPlus />{data.viewer.following ? 'Вы подписаны' : 'Подписаться'}</button>}
+      <div className="watch-actions">
+        <button className={data.viewer.liked ? 'selected' : ''} onClick={() => action('reaction', { reaction: data.viewer.liked ? 'none' : 'like' })}><ThumbsUp />{fmt(v.likes)}</button>
+        <button className={data.viewer.disliked ? 'selected' : ''} onClick={() => action('reaction', { reaction: data.viewer.disliked ? 'none' : 'dislike' })}><ThumbsDown /></button>
+        <button className={data.viewer.favorite ? 'selected' : ''} onClick={() => action('favorite')}><Heart />Избранное</button>
+        <button className={data.viewer.watchLater ? 'selected' : ''} onClick={() => action('watch-later')}><Clock3 />Позже</button>
+        <PlaylistPicker videoId={v.id} />
+        <button onClick={async () => { if (!user) return location.assign('/auth'); const reason = prompt('Причина жалобы?'); if (reason) await api('/api/reports', { method: 'POST', body: JSON.stringify({ targetType: 'video', targetId: v.id, reason }) }); }}><Flag /></button>
+      </div>
+    </div>
+    <div className="description-box"><p>{v.description}</p></div>
+    <section className="comments"><SectionTitle icon={<MessageCircle />} title={`Комментарии · ${fmt(comments.length)}`} />
+      {user ? <form className="comment-form" onSubmit={comment}><img src={user.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${user.username}`} /><textarea value={text} onChange={e => setText(e.target.value)} placeholder="Напиши что-нибудь по делу. Желательно :)" /><button className="primary">Отправить</button></form> : <Link className="login-hint" to="/auth">Войдите, чтобы комментировать</Link>}
+      <div>{comments.map(c => <div className={`comment ${c.parent_id ? 'reply' : ''}`} key={c.id}><img src={c.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${c.username}`} /><div><strong>{c.display_name}{c.pinned && <span className="tag">закреплено</span>}</strong><p>{c.body}</p><small>{date(c.created_at)} · ♥ {c.likes}</small></div></div>)}</div>
+    </section>
+  </div><aside className="related"><h3>Дальше</h3>{data.related.map((r: VideoT) => <VideoCard key={r.id} v={r} />)}</aside></div></div>;
+}
+
+function LivePage() {
+  const [streams, setStreams] = useState<any[]>([]);
+  useEffect(() => { api('/api/streams').then((r: any) => setStreams(r.streams)); }, []);
+  return <div className="page"><SectionTitle icon={<Radio />} title="Стримы" sub="Прямые эфиры и запланированные трансляции" /><div className="live-grid">{streams.map(s => <Link to={`/stream/${s.id}`} className="live-card big" key={s.id}><div><img src={s.thumbnail_url} />{s.status === 'live' && <span className="live-badge">LIVE</span>}<span className="viewers"><Eye />{fmt(s.viewer_count)}</span></div><strong>{s.title}</strong><small>{s.creator_name} · {s.category} · {s.status === 'upcoming' ? 'скоро' : s.status}</small></Link>)}</div></div>;
+}
+function StreamPage() {
+  const { id } = useParams(); const { user } = useAuth(); const [data, setData] = useState<any>(null); const [text, setText] = useState('');
+  useEffect(() => { api(`/api/streams/${id}`).then(setData); }, [id]);
+  if (!data) return <PageLoader />;
+  const send = async (event: FormEvent) => { event.preventDefault(); if (!text.trim()) return; const message: any = await api(`/api/streams/${id}/chat`, { method: 'POST', body: JSON.stringify({ body: text }) }); setData({ ...data, chat: [...data.chat, message] }); setText(''); };
+  return <div className="page"><div className="stream-layout"><div><VideoPlayer url={data.stream.hls_url} /><h1>{data.stream.title}</h1><div className="creator-row"><img className="avatar large" src={data.stream.creator_avatar} /><div><strong>{data.stream.creator_name}</strong><span>{data.stream.category} · {fmt(data.stream.viewer_count)} зрителей</span></div></div></div><aside className="chat"><h3>Чат стрима</h3><div className="chat-list">{data.chat.map((m: any) => <div key={m.id}><b>{m.display_name}</b> {m.body}</div>)}</div>{user ? <form onSubmit={send}><input value={text} onChange={e => setText(e.target.value)} placeholder="Сообщение..." /><button>→</button></form> : <Link to="/auth">Войти в чат</Link>}</aside></div></div>;
+}
+
+function CreatorPage() {
+  const { username } = useParams(); const [data, setData] = useState<any>(null);
+  useEffect(() => { api(`/api/creator/${username}`).then(setData); }, [username]);
+  if (!data) return <PageLoader />;
+  return <div><div className="creator-banner" style={{ backgroundImage: `url(${data.creator.banner_url || 'https://picsum.photos/seed/banner/1600/350'})` }} /><div className="page creator-page"><div className="creator-profile"><img src={data.creator.avatar_url} /><div><h1>{data.creator.display_name}</h1><p>@{data.creator.username} · {fmt(data.creator.followers)} подписчиков</p><span>{data.creator.bio}</span></div></div><SectionTitle icon={<Video />} title="Видео автора" /><VideoGrid videos={data.videos} />{data.playlists?.length > 0 && <><SectionTitle icon={<ListVideo />} title="Плейлисты" /><div className="playlist-grid">{data.playlists.map((p: any) => <Link className="playlist-card" to={`/playlist/${p.id}`} key={p.id}><ListVideo /><strong>{p.title}</strong><span>{p.item_count} видео</span></Link>)}</div></>}</div></div>;
+}
+
+function SearchPage() {
+  const [params] = useSearchParams(); const q = params.get('q') || ''; const [data, setData] = useState<any>({ videos: [], creators: [], tags: [] });
+  useEffect(() => { api(`/api/search?q=${encodeURIComponent(q)}`).then(setData); }, [q]);
+  return <div className="page"><SectionTitle icon={<Search />} title={`Результаты: “${q}”`} />{data.tags.length > 0 && <div className="search-tags"><Tag />{data.tags.map((tag: any) => <Link key={tag.slug} to={`/search?q=${encodeURIComponent(tag.name)}`}>#{tag.name}<small>{tag.usage_count}</small></Link>)}</div>}{data.creators.length > 0 && <><h3>Авторы</h3><div className="creator-strip">{data.creators.map((c: any) => <Link to={`/creator/${c.username}`} key={c.id}><img src={c.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${c.username}`} /><strong>{c.display_name}</strong><small>{fmt(c.followers)} подписчиков</small></Link>)}</div></>}<SectionTitle title="Видео" /><VideoGrid videos={data.videos} /></div>;
+}
+
+function LibraryPage({ kind }: { kind: 'favorites' | 'watch-later' | 'history' }) {
+  const [videos, setVideos] = useState<VideoT[]>([]);
+  const titles = { favorites: 'Избранное', 'watch-later': 'Смотреть позже', history: 'История просмотров' };
+  useEffect(() => { api(`/api/me/${kind}`).then((r: any) => setVideos(r.videos)); }, [kind]);
+  return <div className="page"><SectionTitle icon={kind === 'favorites' ? <Heart /> : kind === 'history' ? <History /> : <Bookmark />} title={titles[kind]} />{videos.length ? <VideoGrid videos={videos} /> : <div className="empty">Здесь пока пусто.</div>}</div>;
+}
+
+function PlaylistPage() {
+  const { id } = useParams(); const [data, setData] = useState<any>(null); const [error, setError] = useState('');
+  useEffect(() => { api(`/api/playlists/${id}`).then(setData).catch((e: any) => setError(e.message)); }, [id]);
+  if (error) return <div className="page"><ErrorBox message={error} /></div>;
+  if (!data) return <PageLoader />;
+  return <div className="page"><SectionTitle icon={<ListVideo />} title={data.playlist.title} sub={`${data.playlist.owner_name} · ${data.videos.length} видео`} /><p className="playlist-description">{data.playlist.description}</p>{data.videos.length ? <VideoGrid videos={data.videos} /> : <div className="empty">Плейлист пока пуст.</div>}</div>;
+}
+
+function MePage() {
+  const { refresh } = useAuth();
+  const [params, setParams] = useSearchParams();
+  const tab = params.get('tab') || 'overview';
+  const [summary, setSummary] = useState<any>(null);
+  const [error, setError] = useState('');
+  const load = () => api('/api/me/summary').then(setSummary).catch((e: any) => setError(e.message));
+  useEffect(() => { void load(); }, []);
+  if (!summary) return <PageLoader />;
+  const user = summary.user;
+  const setTab = (next: string) => setParams({ tab: next });
+  const tabs = [
+    ['overview', <UserIcon />, 'Обзор'],
+    ['notifications', <Bell />, 'Уведомления'],
+    ['playlists', <ListVideo />, 'Плейлисты'],
+    ['favorites', <Heart />, 'Избранное'],
+    ['later', <Bookmark />, 'Смотреть позже'],
+    ['history', <History />, 'История'],
+    ['following', <Users />, 'Подписки'],
+    ['messages', <Mail />, 'Сообщения'],
+    ['settings', <Settings />, 'Профиль и настройки']
+  ] as const;
+
+  return <div className="me-page">
+    <div className="me-banner" style={{ backgroundImage: `linear-gradient(0deg,rgba(5,16,40,.45),rgba(5,16,40,.06)),url(${user.banner_url || 'https://picsum.photos/seed/mebanner/1600/360'})` }} />
+    <div className="page me-layout">
+      <aside className="me-sidebar">
+        <div className="me-identity"><img src={user.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${user.username}`} /><h2>{user.display_name}</h2><span>@{user.username}</span><p>{user.bio || 'Добавь пару слов о себе в настройках профиля.'}</p></div>
+        <nav>{tabs.map(([id, icon, label]) => <button key={id} className={tab === id ? 'active' : ''} onClick={() => setTab(id)}>{icon}<span>{label}</span>{id === 'notifications' && summary.counts.notifications > 0 && <b>{summary.counts.notifications}</b>}{id === 'messages' && <em>скоро</em>}</button>)}</nav>
+        <Link className="creator-center-link" to="/studio"><BarChart3 />Creator Studio</Link>
+        <Link className="creator-center-link bug-center-link" to="/bug-report?from=%2Fme"><Bug />Сообщить об ошибке</Link>
+      </aside>
+      <section className="me-content">{error && <ErrorBox message={error} />}
+        {tab === 'overview' && <MeOverview summary={summary} />}
+        {tab === 'notifications' && <NotificationsPanel onRead={load} />}
+        {tab === 'playlists' && <PlaylistsPanel />}
+        {tab === 'favorites' && <ProfileLibrary kind="favorites" />}
+        {tab === 'later' && <ProfileLibrary kind="watch-later" />}
+        {tab === 'history' && <ProfileLibrary kind="history" />}
+        {tab === 'following' && <FollowingPanel />}
+        {tab === 'messages' && <MessagesPlaceholder />}
+        {tab === 'settings' && <ProfileSettings user={user} onSaved={async () => { await refresh(); await load(); }} />}
+      </section>
+    </div>
+  </div>;
+}
+
+function MeOverview({ summary }: { summary: any }) {
+  const c = summary.counts;
+  return <><SectionTitle icon={<UserIcon />} title="Мой NekoStream" sub="Личная библиотека, подписки и активность в одном месте" /><div className="me-stat-grid"><Stat n={c.followers} label="Подписчики" /><Stat n={c.following} label="Подписки" /><Stat n={c.videos} label="Мои видео" /><Stat n={c.playlists} label="Плейлисты" /></div><div className="me-quick-grid"><Link to="/studio"><Upload /><div><strong>Загрузить видео</strong><span>Creator Studio и очередь обработки</span></div></Link><Link to="/me?tab=notifications"><Bell /><div><strong>Уведомления</strong><span>{c.notifications ? `${c.notifications} непрочитанных` : 'Всё просмотрено'}</span></div></Link><Link to="/me?tab=favorites"><Heart /><div><strong>Избранное</strong><span>{c.favorites} сохранено</span></div></Link><Link to="/me?tab=history"><History /><div><strong>История</strong><span>{c.history} видео</span></div></Link></div></>;
+}
+
+function NotificationsPanel({ onRead }: { onRead: () => void }) {
+  const [items, setItems] = useState<any[]>([]);
+  const load = () => api('/api/me/notifications').then((r: any) => setItems(r.notifications));
+  useEffect(() => { void load(); }, []);
+  const readAll = async () => { await api('/api/me/notifications/read', { method: 'POST', body: JSON.stringify({}) }); await load(); onRead(); };
+  return <><SectionTitle icon={<Bell />} title="Уведомления" sub="Ответы, подписки и состояние обработки видео" /><div className="panel-heading"><span>{items.filter(x => !x.read_at).length} непрочитанных</span><button className="secondary" onClick={readAll}><CheckCircle2 />Прочитать всё</button></div><div className="notification-list">{items.length ? items.map(item => <div className={!item.read_at ? 'unread' : ''} key={item.id}><img src={item.actor_avatar || 'https://api.dicebear.com/9.x/thumbs/svg?seed=system'} /><div><strong>{item.type.replaceAll('_', ' ')}</strong><p>{item.message}</p><small>{date(item.created_at)}</small></div>{item.target_type === 'video' && item.target_id && <Link to={`/video/${item.target_id}`}>Открыть</Link>}</div>) : <div className="empty">Уведомлений пока нет.</div>}</div></>;
+}
+
+function PlaylistsPanel() {
+  const [items, setItems] = useState<any[]>([]); const [title, setTitle] = useState(''); const [error, setError] = useState('');
+  const load = () => api('/api/me/playlists').then((r: any) => setItems(r.playlists));
+  useEffect(() => { void load(); }, []);
+  const create = async (event: FormEvent) => { event.preventDefault(); if (!title.trim()) return; try { await api('/api/me/playlists', { method: 'POST', body: JSON.stringify({ title, visibility: 'private' }) }); setTitle(''); await load(); } catch (e: any) { setError(e.message); } };
+  return <><SectionTitle icon={<ListVideo />} title="Плейлисты" sub="Собирай серии, подборки и личные списки" />{error && <ErrorBox message={error} />}<form className="playlist-create" onSubmit={create}><input value={title} onChange={e => setTitle(e.target.value)} placeholder="Название нового плейлиста" maxLength={100} /><button className="primary"><FolderPlus />Создать</button></form><div className="playlist-grid">{items.map(p => <Link className="playlist-card" to={`/playlist/${p.id}`} key={p.id}><ListVideo /><strong>{p.title}</strong><span>{p.item_count} видео · {p.visibility}</span></Link>)}</div>{!items.length && <div className="empty">Пока нет плейлистов. Создай первый — и кнопка «В плейлист» на видео начнёт работать.</div>}</>;
+}
+
+function ProfileLibrary({ kind }: { kind: 'favorites' | 'watch-later' | 'history' }) {
+  const [videos, setVideos] = useState<VideoT[]>([]);
+  const title = kind === 'favorites' ? 'Избранное' : kind === 'history' ? 'История просмотров' : 'Смотреть позже';
+  useEffect(() => { api(`/api/me/${kind}`).then((r: any) => setVideos(r.videos)); }, [kind]);
+  return <><SectionTitle title={title} />{videos.length ? <VideoGrid videos={videos} /> : <div className="empty">Пока пусто.</div>}</>;
+}
+function FollowingPanel() {
+  const [creators, setCreators] = useState<any[]>([]);
+  useEffect(() => { api('/api/me/following').then((r: any) => setCreators(r.creators)); }, []);
+  return <><SectionTitle icon={<Users />} title="Подписки" sub="Авторы, за которыми ты следишь" /><div className="following-grid">{creators.map(c => <Link to={`/creator/${c.username}`} key={c.id}><img src={c.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${c.username}`} /><div><strong>{c.display_name}</strong><span>@{c.username} · {fmt(c.followers)} подписчиков</span><p>{c.bio}</p></div></Link>)}</div>{!creators.length && <div className="empty">Ты пока ни на кого не подписан.</div>}</>;
+}
+function MessagesPlaceholder() {
+  return <><SectionTitle icon={<Mail />} title="Сообщения" sub="Архитектура уже заложена, интерфейс включим позже" /><div className="future-feature"><Mail /><h3>Личные сообщения — следующий социальный модуль</h3><p>Таблицы диалогов и сообщений уже существуют. Перед включением добавим блокировки, жалобы, антиспам, лимиты для новых аккаунтов и настройки «кто может писать» — иначе личка за неделю превращается в помойку.</p></div></>;
+}
+function ProfileSettings({ user, onSaved }: { user: User; onSaved: () => Promise<void> }) {
+  const [message, setMessage] = useState('');
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); const form = new FormData(event.currentTarget);
+    try { await api('/api/me/profile', { method: 'PATCH', body: JSON.stringify({ displayName: form.get('displayName'), bio: form.get('bio'), avatarUrl: form.get('avatarUrl'), bannerUrl: form.get('bannerUrl') }) }); setMessage('Профиль обновлён.'); await onSaved(); }
+    catch (e: any) { setMessage(e.message); }
+  };
+  return <><SectionTitle icon={<Settings />} title="Профиль и настройки" />{message && <div className="notice">{message}</div>}<form className="profile-settings panel" onSubmit={save}><label>Отображаемое имя<input name="displayName" defaultValue={user.display_name} required maxLength={40} /></label><label>Bio<textarea name="bio" defaultValue={user.bio} rows={4} maxLength={500} /></label><label>Avatar URL<input name="avatarUrl" defaultValue={user.avatar_url} placeholder="https://..." /></label><label>Banner URL<input name="bannerUrl" defaultValue={user.banner_url} placeholder="https://..." /></label><button className="primary"><Save />Сохранить</button></form></>;
+}
+
+type UploadPhase = 'idle' | 'checking' | 'ready' | 'uploading' | 'queued' | 'success' | 'error';
+type VideoMeta = { name: string; size: number; type: string; duration: number | null; width: number | null; height: number | null };
+const MAX_VIDEO_BYTES = 1024 * 1024 * 1024;
+const MAX_THUMB_BYTES = 15 * 1024 * 1024;
+const bytes = (n: number) => { if (!Number.isFinite(n) || n <= 0) return '0 Б'; const units = ['Б', 'КБ', 'МБ', 'ГБ']; const i = Math.min(units.length - 1, Math.floor(Math.log(n) / Math.log(1024))); return `${(n / 1024 ** i).toFixed(i > 1 ? 1 : 0)} ${units[i]}`; };
+const clock = (seconds: number | null) => { if (seconds == null || !Number.isFinite(seconds)) return '—'; const s = Math.max(0, Math.round(seconds)); const h = Math.floor(s / 3600); const m = Math.floor((s % 3600) / 60); const sec = s % 60; return h ? `${h}:${String(m).padStart(2, '0')}:${String(sec).padStart(2, '0')}` : `${m}:${String(sec).padStart(2, '0')}`; };
+
+async function inspectVideo(file: File): Promise<VideoMeta> {
+  const ext = file.name.split('.').pop()?.toLowerCase() || '';
+  const allowedExt = new Set(['mp4', 'webm', 'm3u8']);
+  const allowedMime = new Set(['video/mp4', 'video/webm', 'application/x-mpegURL', 'application/vnd.apple.mpegurl', 'application/octet-stream', '']);
+  if (!allowedExt.has(ext) || !allowedMime.has(file.type)) throw new Error('Поддерживаются MP4, WebM и HLS (.m3u8).');
+  if (file.size <= 0) throw new Error('Файл пустой. Такое видео даже кот не посмотрит.');
+  if (file.size > MAX_VIDEO_BYTES) throw new Error(`Файл больше ${bytes(MAX_VIDEO_BYTES)} — текущий локальный сервер его не примет.`);
+  if (ext === 'm3u8') return { name: file.name, size: file.size, type: file.type || 'HLS manifest', duration: null, width: null, height: null };
+  return await new Promise<VideoMeta>((resolve, reject) => {
+    const url = URL.createObjectURL(file); const video = document.createElement('video'); let settled = false;
+    const done = () => { video.removeAttribute('src'); video.load(); URL.revokeObjectURL(url); };
+    video.preload = 'metadata';
+    video.onloadedmetadata = () => { if (settled) return; settled = true; const meta = { name: file.name, size: file.size, type: file.type || ext, duration: Number.isFinite(video.duration) ? video.duration : null, width: video.videoWidth || null, height: video.videoHeight || null }; done(); resolve(meta); };
+    video.onerror = () => { if (settled) return; settled = true; done(); reject(new Error('Браузер не смог прочитать метаданные видео. Проверь файл.')); };
+    video.src = url;
+  });
+}
+
+function stageLabel(stage?: string) {
+  if (!stage) return '—';
+  if (stage === 'queued') return 'В очереди';
+  if (stage === 'probe') return 'Проверка медиа';
+  if (stage.startsWith('transcode-')) return `Кодирование ${stage.replace('transcode-', '')}`;
+  if (stage === 'packaging') return 'Сборка HLS';
+  if (stage === 'ready') return 'Готово';
+  if (stage === 'source-only') return 'Исходное качество';
+  if (stage === 'failed') return 'Ошибка обработки';
+  return stage;
+}
+
+function StudioPage() {
+  const [analytics, setAnalytics] = useState<any>(null);
+  const [videos, setVideos] = useState<VideoT[]>([]);
+  const [categories, setCategories] = useState<CategoryT[]>([]);
+  const [defaultTag, setDefaultTag] = useState('NekoStream');
+  const [tags, setTags] = useState('NekoStream');
+  const [notice, setNotice] = useState('');
+  const [phase, setPhase] = useState<UploadPhase>('idle');
+  const [progress, setProgress] = useState(0);
+  const [loadedBytes, setLoadedBytes] = useState(0);
+  const [totalBytes, setTotalBytes] = useState(0);
+  const [speed, setSpeed] = useState(0);
+  const [eta, setEta] = useState(0);
+  const [videoMeta, setVideoMeta] = useState<VideoMeta | null>(null);
+  const [thumbnailPreview, setThumbnailPreview] = useState('');
+  const [remoteUrl, setRemoteUrl] = useState('');
+  const [latestId, setLatestId] = useState('');
+  const [editing, setEditing] = useState<VideoT | null>(null);
+  const videoInput = useRef<HTMLInputElement | null>(null);
+
+  const load = () => Promise.all([api('/api/studio/analytics'), api('/api/studio/videos'), api('/api/meta/categories')]).then(([a, b, meta]: any) => {
+    const incomingDefaultTag = meta.defaultTag || 'NekoStream';
+    setAnalytics(a.totals);
+    setVideos(b.videos);
+    setCategories(meta.categories);
+    setDefaultTag(incomingDefaultTag);
+    return incomingDefaultTag;
+  });
+  useEffect(() => {
+    load()
+      .then(incomingDefaultTag => setTags(current => current === 'NekoStream' ? incomingDefaultTag : current))
+      .catch((e: any) => setNotice(e.message));
+  }, []);
+  useEffect(() => () => { if (thumbnailPreview) URL.revokeObjectURL(thumbnailPreview); }, [thumbnailPreview]);
+  useEffect(() => {
+    const active = videos.some(v => v.status === 'processing' || v.job?.status === 'queued' || v.job?.status === 'processing');
+    if (!active) return;
+    const timer = window.setInterval(() => { load().catch(() => {}); }, 2500);
+    return () => window.clearInterval(timer);
+  }, [videos.map(v => `${v.id}:${v.status}:${v.processing_progress}`).join('|')]);
+
+  const chooseVideo = async (file?: File) => {
+    if (!file) { setVideoMeta(null); setPhase(remoteUrl ? 'ready' : 'idle'); return; }
+    setNotice(''); setPhase('checking'); setProgress(0); setLoadedBytes(0); setTotalBytes(file.size);
+    try { const meta = await inspectVideo(file); setVideoMeta(meta); setPhase('ready'); }
+    catch (error: any) { setVideoMeta(null); setPhase('error'); setNotice(error.message); if (videoInput.current) videoInput.current.value = ''; }
+  };
+  const dropVideo = async (event: DragEvent<HTMLLabelElement>) => {
+    event.preventDefault(); const file = event.dataTransfer.files?.[0]; if (!file) return;
+    if (videoInput.current) { const transfer = new DataTransfer(); transfer.items.add(file); videoInput.current.files = transfer.files; }
+    await chooseVideo(file);
+  };
+  const chooseThumbnail = (file?: File) => {
+    setThumbnailPreview(old => { if (old) URL.revokeObjectURL(old); return ''; });
+    if (!file) return;
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) { setNotice('Обложка должна быть JPEG, PNG или WebP.'); return; }
+    if (file.size > MAX_THUMB_BYTES) { setNotice(`Обложка больше ${bytes(MAX_THUMB_BYTES)}.`); return; }
+    setThumbnailPreview(URL.createObjectURL(file));
+  };
+  const upload = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget; const data = new FormData(form); const file = data.get('video');
+    const hasFile = file instanceof File && file.size > 0; const url = String(data.get('videoUrl') || '').trim();
+    if (!hasFile && !url) { setPhase('error'); setNotice('Выбери видеофайл или укажи прямой URL.'); return; }
+    if (hasFile && !videoMeta) { setPhase('error'); setNotice('Сначала дождись проверки выбранного файла.'); return; }
+    if (url) { try { const parsed = new URL(url); if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(); } catch { setPhase('error'); setNotice('URL видео выглядит неверно. Нужен http(s)-адрес.'); return; } }
+    data.set('tags', tags);
+    setNotice(''); setPhase('uploading'); setProgress(0); setLoadedBytes(0); setSpeed(0); setEta(0);
+    const started = performance.now();
+    try {
+      const result = await uploadForm<{ id: string; status: string }>('/api/studio/videos', data, (loaded, total, percent) => {
+        const elapsed = Math.max(.2, (performance.now() - started) / 1000); const currentSpeed = loaded / elapsed;
+        setLoadedBytes(loaded); setTotalBytes(total); setProgress(percent); setSpeed(currentSpeed); setEta(currentSpeed > 0 ? (total - loaded) / currentSpeed : 0);
+      });
+      setLatestId(result.id); setProgress(100); setPhase(result.status === 'processing' ? 'queued' : 'success');
+      setNotice(result.status === 'processing' ? 'Файл принят. Видео поставлено в очередь: теперь Studio сама покажет позицию, кодирование и готовые качества.' : 'Внешний источник опубликован без локального транскодирования.');
+      await load();
+      form.reset(); setVideoMeta(null); setRemoteUrl(''); setTags(defaultTag); setThumbnailPreview(old => { if (old) URL.revokeObjectURL(old); return ''; });
+    } catch (error: any) { setPhase('error'); setNotice(error.message || 'Не удалось загрузить видео.'); }
+  };
+
+  const reprocess = async (video: VideoT) => {
+    setNotice('');
+    try {
+      await api(`/api/studio/videos/${video.id}/reprocess`, { method: 'POST' });
+      setLatestId(video.id);
+      setNotice(`«${video.title}» поставлено в очередь на создание HLS-качеств.`);
+      await load();
+    } catch (error: any) {
+      setNotice(error.message || 'Не удалось поставить видео в очередь.');
+    }
+  };
+
+  const isBusy = phase === 'checking' || phase === 'uploading';
+  const phaseTitle = { idle: 'Ожидаем файл', checking: 'Проверяем файл', ready: 'Файл готов к загрузке', uploading: 'Передаём на сервер', queued: 'Принято в очередь', success: 'Видео опубликовано', error: 'Нужна проверка' }[phase];
+  const step = (name: string, state: 'done' | 'active' | 'todo') => <div className={`upload-step ${state}`}><span>{state === 'done' ? <CheckCircle2 /> : state === 'active' ? <LoaderCircle /> : <span className="step-dot" />}</span><b>{name}</b></div>;
+  const stepState = (n: number): 'done' | 'active' | 'todo' => {
+    if (phase === 'queued' || phase === 'success') return 'done';
+    if (phase === 'idle' || phase === 'error') return 'todo';
+    if (phase === 'checking') return n === 1 ? 'active' : 'todo';
+    if (phase === 'ready') return n === 1 ? 'done' : 'todo';
+    return n < 2 ? 'done' : n === 2 ? 'active' : 'todo';
+  };
+
+  return <div className="page studio-page">
+    <SectionTitle icon={<BarChart3 />} title="Creator Studio" sub="Загрузка, честная очередь обработки, метаданные и аналитика" />
+    {analytics && <div className="stat-grid"><Stat n={analytics.views} label="Просмотры" /><Stat n={analytics.followers} label="Подписчики" /><Stat n={analytics.watch_seconds} label="Секунд просмотра" /><Stat n={Math.round(analytics.avg_completion * 100) + '%'} label="Среднее досматривание" /></div>}
+    <div className="studio-grid studio-grid-modern">
+      <section className="panel upload-panel">
+        <div className="panel-heading"><div><h2>Загрузить видео</h2><p>Сначала файл принимается сервером, затем попадает в справедливую очередь FFmpeg. Публикация произойдёт после обработки либо в исходном качестве, если FFmpeg не установлен.</p></div><span className={`upload-state ${phase}`}><span />{phaseTitle}</span></div>
+        {notice && <div className={`notice ${phase === 'error' ? 'notice-error' : 'notice-success'}`}>{phase === 'error' ? <AlertTriangle /> : <CheckCircle2 />}<span>{notice}</span></div>}
+        <form className="form-grid upload-form" onSubmit={upload}>
+          <label className="full field">Название<input name="title" required minLength={3} maxLength={140} disabled={isBusy} placeholder="О чём это видео?" /></label>
+          <label className="full video-dropzone" onDragOver={e => e.preventDefault()} onDrop={dropVideo}><input ref={videoInput} className="sr-only" name="video" type="file" accept="video/mp4,video/webm,.m3u8" disabled={isBusy || !!remoteUrl} onChange={e => chooseVideo(e.target.files?.[0])} /><span className="drop-icon"><FileVideo2 /></span><span className="drop-copy"><strong>{videoMeta?.name || 'Перетащи видео сюда'}</strong><span>{videoMeta ? 'Файл прошёл первичную проверку' : 'MP4 / WebM · до 1 ГБ · сервер дополнительно проверит содержимое'}</span></span><span className="file-picker">{videoMeta ? 'Заменить' : 'Выбрать файл'}</span></label>
+          {videoMeta && <div className="full file-inspection"><div><FileVideo2 /><span>Файл</span><b>{videoMeta.name}</b></div><div><span>Размер</span><b>{bytes(videoMeta.size)}</b></div><div><Clock3 /><span>Длительность</span><b>{clock(videoMeta.duration)}</b></div><div><Video /><span>Кадр</span><b>{videoMeta.width && videoMeta.height ? `${videoMeta.width}×${videoMeta.height}` : '—'}</b></div></div>}
+          <div className="full or-row"><span>или импорт по прямому URL</span></div>
+          <label className="full field">URL видео<input name="videoUrl" value={remoteUrl} disabled={isBusy || !!videoMeta} onChange={e => { const value = e.target.value; setRemoteUrl(value); if (!videoMeta) setPhase(value.trim() ? 'ready' : 'idle'); }} placeholder="https://example.com/video.mp4" /></label>
+          <label className="field">Категория<select name="category" disabled={isBusy}>{(categories.length ? categories.map(c => c.name) : fallbackCategories).map(c => <option key={c}>{c}</option>)}</select></label>
+          <label className="field">Видимость<select name="visibility" disabled={isBusy}><option value="public">Публичное</option><option value="unlisted">По ссылке</option><option value="private">Приватное</option></select></label>
+          <label className="full field">Теги <small>до 12, через запятую</small><div className="tag-input-wrap"><Tag /><input value={tags} onChange={e => setTags(e.target.value)} disabled={isBusy} placeholder={`${defaultTag}, gaming, guide`} /></div></label>
+          <label className="full field">Описание<textarea name="description" rows={5} maxLength={10000} disabled={isBusy} placeholder="О чём видео, ссылки, таймкоды…" /></label>
+          <label className="full thumbnail-picker"><input className="sr-only" name="thumbnail" type="file" accept="image/jpeg,image/png,image/webp" disabled={isBusy} onChange={e => chooseThumbnail(e.target.files?.[0])} />{thumbnailPreview ? <img src={thumbnailPreview} alt="Предпросмотр обложки" /> : <div className="thumb-placeholder"><ImageIcon /><span>Добавить обложку</span><small>JPG / PNG / WebP · до 15 МБ</small></div>}<div><strong>{thumbnailPreview ? 'Обложка выбрана' : 'Обложка'}</strong><span>{thumbnailPreview ? 'Нажми, чтобы заменить' : 'Без неё пока используется временная демо-обложка'}</span></div></label>
+          {(phase !== 'idle' || videoMeta || remoteUrl) && <div className="full upload-monitor"><div className="monitor-head"><div><strong>{phaseTitle}</strong><span>{phase === 'uploading' ? `${progress}%` : phase === 'queued' || phase === 'success' ? '100%' : 'Подготовка'}</span></div>{(phase === 'uploading' || phase === 'queued' || phase === 'success') && <div className="progress-track"><span style={{ width: `${phase === 'queued' || phase === 'success' ? 100 : progress}%` }} /></div>}</div>{phase === 'uploading' && <div className="transfer-stats"><span>{bytes(loadedBytes)} / {bytes(totalBytes)}</span><span>{speed > 0 ? `${bytes(speed)}/с` : 'Считаем скорость…'}</span><span>{eta > 0 ? `Осталось ≈ ${clock(eta)}` : 'Оцениваем время…'}</span></div>}<div className="upload-steps">{step('Проверка', stepState(1))}{step('Передача', stepState(2))}{step('Очередь', stepState(3))}{step('Обработка', stepState(4))}</div></div>}
+          <button className="primary full publish-button" disabled={isBusy}>{phase === 'checking' ? <><LoaderCircle className="spin" />Проверяем файл</> : phase === 'uploading' ? <><LoaderCircle className="spin" />Загружаем {progress}%</> : <><Upload />Передать видео</>}</button>
+        </form>
+      </section>
+      <section className="panel studio-videos-panel">
+        <div className="panel-heading"><div><h2>Мои видео</h2><p>{videos.length ? `${videos.length} видео · обработка обновляется автоматически` : 'После загрузки видео появится здесь'}</p></div><button className="icon-btn" onClick={() => load()}><RefreshCw /></button></div>
+        <div className="studio-list modern-list">{videos.length ? videos.map(v => <div className={latestId === v.id ? 'studio-video-row just-uploaded' : 'studio-video-row'} key={v.id}><Link to={v.status === 'published' ? `/video/${v.id}` : '#'}><img src={v.thumbnail_url} /></Link><div className="studio-video-copy"><strong>{v.title}</strong><span>{fmt(v.views)} просмотров · {v.category}</span><div className="studio-video-badges"><em className={`video-status ${v.status || 'published'}`}>{v.status === 'processing' ? 'Обработка' : v.status === 'blocked' ? 'Заблокировано' : v.status === 'draft' ? 'Черновик' : 'Готово'}</em><em>{stageLabel(v.processing_stage || v.job?.stage)}</em>{v.queuePosition && <em>очередь #{v.queuePosition}</em>}{latestId === v.id && <em className="new-badge">только что</em>}</div>{(v.status === 'processing' || v.job?.status === 'processing' || v.job?.status === 'queued') && <div className="job-progress"><div><span>{stageLabel(v.job?.stage || v.processing_stage)}</span><b>{v.job?.progress ?? v.processing_progress ?? 0}%</b></div><div className="progress-track"><span style={{ width: `${v.job?.progress ?? v.processing_progress ?? 0}%` }} /></div></div>}{v.processing_error && <small className="processing-warning">{v.processing_error}</small>}<div className="studio-row-actions">{v.status === 'published' && <Link to={`/video/${v.id}`}>Смотреть</Link>}{v.status === 'published' && <Link to={`/studio/videos/${v.id}/analytics`}><BarChart3 />Статистика</Link>}{v.status === 'published' && v.video_url?.startsWith('/uploads/') && <button onClick={() => reprocess(v)}><RefreshCw />Создать качества</button>}<button onClick={() => setEditing(v)}><Edit3 />Метаданные</button></div></div></div>) : <div className="studio-empty"><Video /><strong>Пока ни одного видео</strong><span>Выбери файл слева. После передачи увидишь очередь и ход обработки.</span></div>}</div>
+      </section>
+    </div>
+    {editing && <StudioEditModal video={editing} categories={categories} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await load(); }} />}
+  </div>;
+}
+
+function StudioEditModal({ video, categories, onClose, onSaved }: { video: VideoT; categories: CategoryT[]; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [error, setError] = useState('');
+  const [tagText, setTagText] = useState((video.tags || []).map(t => t.name).join(', '));
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); const form = new FormData(event.currentTarget);
+    try {
+      await api(`/api/studio/videos/${video.id}`, { method: 'PATCH', body: JSON.stringify({ title: form.get('title'), description: form.get('description'), category: form.get('category'), visibility: form.get('visibility'), tags: tagText.split(',').map(x => x.trim()).filter(Boolean) }) });
+      await onSaved();
+    } catch (e: any) { setError(e.message); }
+  };
+  return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="modal-card"><div className="panel-heading"><div><h2>Метаданные видео</h2><p>Название, категория, видимость и теги можно менять без повторной загрузки.</p></div><button className="icon-btn" onClick={onClose}><X /></button></div>{error && <ErrorBox message={error} />}<form className="form-grid" onSubmit={save}><label className="full field">Название<input name="title" defaultValue={video.title} required /></label><label className="field">Категория<select name="category" defaultValue={video.category}>{(categories.length ? categories.map(c => c.name) : fallbackCategories).map(c => <option key={c}>{c}</option>)}</select></label><label className="field">Видимость<select name="visibility" defaultValue={video.visibility || 'public'}><option value="public">Публичное</option><option value="unlisted">По ссылке</option><option value="private">Приватное</option></select></label><label className="full field">Теги<input value={tagText} onChange={e => setTagText(e.target.value)} /></label><label className="full field">Описание<textarea name="description" rows={6} defaultValue={video.description} /></label><button className="primary full"><Save />Сохранить изменения</button></form></div></div>;
+}
+
+
+function VideoAnalyticsPage() {
+  const { id } = useParams();
+  const [data, setData] = useState<any>(null);
+  const [error, setError] = useState('');
+
+  useEffect(() => {
+    api(`/api/studio/videos/${id}/analytics`)
+      .then(setData)
+      .catch((e: any) => setError(e.message));
+  }, [id]);
+
+  if (error) return <div className="page"><ErrorBox message={error} /></div>;
+  if (!data) return <PageLoader />;
+
+  const s = data.summary;
+  const rule = data.viewRule;
+  const engagement = Number(s.likes || 0) + Number(s.comments || 0) + Number(s.favorites || 0);
+
+  return <div className="page video-analytics-page">
+    <div className="video-analytics-head">
+      <div>
+        <Link to="/studio" className="back-link">← Creator Studio</Link>
+        <h1><BarChart3 />Статистика видео</h1>
+        <p>{data.video.title}</p>
+      </div>
+      <Link className="secondary" to={`/video/${data.video.id}`}><Play />Открыть видео</Link>
+    </div>
+
+    <div className="stat-grid analytics-stats">
+      <Stat n={s.public_views} label="Засчитанные просмотры" />
+      <Stat n={s.credited_viewers} label="Уникальные зрители" />
+      <Stat n={clock(s.watch_seconds)} label="Общее время просмотра" />
+      <Stat n={clock(s.avg_watch_seconds)} label="Средний просмотр" />
+      <Stat n={`${Math.round(Number(s.avg_completion || 0) * 100)}%`} label="Среднее досматривание" />
+    </div>
+
+    <div className="analytics-grid">
+      <section className="panel">
+        <h2>Как считается просмотр</h2>
+        <div className="view-rule-card">
+          <Eye />
+          <div>
+            <strong>{rule.countAfterSeconds} сек. активного просмотра</strong>
+            <p>
+              Перемотка вперёд сама по себе не считается просмотренным временем.
+              Повторные открытия от того же зрителя не увеличивают публичный счётчик чаще одного раза за {rule.dedupeMinutes} мин.
+            </p>
+            <small>{rule.shortVideoRule}</small>
+          </div>
+        </div>
+      </section>
+
+      <section className="panel">
+        <h2>Вовлечённость</h2>
+        <div className="analytics-mini-grid">
+          <div><ThumbsUp /><strong>{fmt(s.likes)}</strong><span>Лайки</span></div>
+          <div><MessageCircle /><strong>{fmt(s.comments)}</strong><span>Комментарии</span></div>
+          <div><Heart /><strong>{fmt(s.favorites)}</strong><span>В избранном</span></div>
+          <div><Sparkles /><strong>{fmt(engagement)}</strong><span>Действия</span></div>
+        </div>
+      </section>
+    </div>
+
+    <section className="panel">
+      <div className="panel-heading">
+        <div>
+          <h2>Последние 7 дней</h2>
+          <p>Публичные просмотры и накопленное время просмотра по дням.</p>
+        </div>
+      </div>
+      {data.daily.length ? <div className="table-wrap"><table>
+        <thead><tr><th>День</th><th>Просмотры</th><th>Зрители</th><th>Время просмотра</th></tr></thead>
+        <tbody>{data.daily.map((row: any) => <tr key={row.day}><td>{row.day}</td><td>{fmt(row.views)}</td><td>{fmt(row.viewers)}</td><td>{clock(Number(row.watch_seconds || 0))}</td></tr>)}</tbody>
+      </table></div> : <div className="empty">Пока недостаточно данных. Посмотри ролик с другого аккаунта хотя бы {rule.countAfterSeconds} секунд.</div>}
+    </section>
+  </div>;
+}
+
+function Stat({ n, label }: { n: any; label: string }) { return <div className="stat"><strong>{typeof n === 'number' ? fmt(n) : n}</strong><span>{label}</span></div>; }
+
+function ModerationPage() {
+  const [reports, setReports] = useState<any[]>([]); const load = () => api('/api/mod/reports').then((r: any) => setReports(r.reports));
+  useEffect(() => { void load(); }, []);
+  const act = async (id: string, status: 'resolved' | 'dismissed', hideTarget = false) => { const notes = prompt('Заметка модератора:') || ''; await api(`/api/mod/reports/${id}`, { method: 'PATCH', body: JSON.stringify({ status, notes, hideTarget }) }); await load(); };
+  return <div className="page"><SectionTitle icon={<Shield />} title="Панель модератора" sub="Жалобы и ограничение контента. Роли и глобальные настройки здесь недоступны." /><div className="table-wrap"><table><thead><tr><th>Статус</th><th>Тип</th><th>Причина</th><th>Отправитель</th><th>Дата</th><th>Действия</th></tr></thead><tbody>{reports.map(r => <tr key={r.id}><td><span className={`status ${r.status}`}>{r.status}</span></td><td>{r.target_type}</td><td>{r.reason}</td><td>{r.reporter_name}</td><td>{date(r.created_at)}</td><td className="actions"><button onClick={() => act(r.id, 'resolved', true)}>Скрыть + закрыть</button><button onClick={() => act(r.id, 'dismissed')}>Отклонить</button></td></tr>)}</tbody></table></div></div>;
+}
+
+function BugReportPage() {
+  const [params] = useSearchParams();
+  const [reports, setReports] = useState<any[]>([]);
+  const [error, setError] = useState('');
+  const [success, setSuccess] = useState('');
+  const [sending, setSending] = useState(false);
+  const from = params.get('from') || '/';
+  const affectedPage = typeof window !== 'undefined' ? `${window.location.origin}${from.startsWith('/') ? from : '/'}` : from;
+  const load = () => api('/api/me/bug-reports').then((r: any) => setReports(r.bugs)).catch(() => {});
+  useEffect(() => { void load(); }, []);
+
+  const submit = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    setError(''); setSuccess(''); setSending(true);
+    try {
+      const result = await api<{ id: string }>('/api/bug-reports', {
+        method: 'POST',
+        body: JSON.stringify({
+          title: data.get('title'),
+          description: data.get('description'),
+          steps: data.get('steps'),
+          expected: data.get('expected'),
+          actual: data.get('actual'),
+          severity: data.get('severity'),
+          pageUrl: data.get('pageUrl'),
+          userAgent: navigator.userAgent
+        })
+      });
+      form.reset();
+      setSuccess(`Баг-репорт принят. ID: ${result.id.slice(0, 8)}. Его статус появится справа.`);
+      await load();
+    } catch (e: any) {
+      setError(e.message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  return <div className="page bug-page">
+    <SectionTitle icon={<Bug />} title="Сообщить об ошибке" sub="Опиши проблему так, чтобы её можно было повторить. Чем точнее шаги — тем быстрее починка." />
+    <div className="bug-layout">
+      <section className="panel bug-form-panel">
+        <div className="bug-help"><AlertTriangle /><div><strong>Не вставляй пароли, токены и приватные ключи.</strong><span>Администрация увидит страницу, браузер и текст, который ты отправишь. Консольные логи добавляй вручную только если в них нет секретов.</span></div></div>
+        {error && <ErrorBox message={error} />}
+        {success && <div className="notice notice-success"><CheckCircle2 />{success}</div>}
+        <form className="form-grid" onSubmit={submit}>
+          <label className="full field">Короткое название<input name="title" minLength={4} maxLength={120} required placeholder="Например: обработка видео падает на 360p" /></label>
+          <label className="field">Важность<select name="severity" defaultValue="normal"><option value="low">Низкая — косметика</option><option value="normal">Обычная — мешает работе</option><option value="high">Высокая — функция сломана</option><option value="critical">Критическая — падение/потеря данных</option></select></label>
+          <label className="field">Страница<input name="pageUrl" defaultValue={affectedPage} maxLength={500} /></label>
+          <label className="full field">Что произошло<textarea name="description" rows={5} minLength={10} maxLength={6000} required placeholder="Опиши ошибку и, если есть, вставь безопасный фрагмент сообщения из консоли." /></label>
+          <label className="full field">Как повторить<textarea name="steps" rows={5} maxLength={6000} placeholder={'1. Открыть Studio\n2. Выбрать MP4\n3. Нажать «Опубликовать»\n4. Дождаться стадии 360p'} /></label>
+          <label className="field">Ожидалось<textarea name="expected" rows={4} maxLength={3000} placeholder="Что должно было произойти" /></label>
+          <label className="field">Получилось<textarea name="actual" rows={4} maxLength={3000} placeholder="Что произошло на самом деле" /></label>
+          <button className="primary full" disabled={sending}>{sending ? <><LoaderCircle className="spin" />Отправляем…</> : <><Bug />Отправить баг-репорт</>}</button>
+        </form>
+      </section>
+      <aside className="panel bug-history">
+        <div className="panel-heading"><div><h2>Мои отчёты</h2><p>Последние обращения и ответ администрации.</p></div><button className="icon-btn" onClick={() => void load()}><RefreshCw /></button></div>
+        {reports.length ? reports.map(report => <article key={report.id} className="bug-ticket">
+          <div className="bug-ticket-head"><strong>{report.title}</strong><span className={`severity ${report.severity}`}>{report.severity}</span></div>
+          <div className="bug-ticket-meta"><span className={`bug-status ${report.status}`}>{report.status.replace('_', ' ')}</span><small>{date(report.created_at)}</small></div>
+          {report.admin_notes && <p><b>Ответ:</b> {report.admin_notes}</p>}
+          <code>#{String(report.id).slice(0, 8)}</code>
+        </article>) : <div className="empty">Ты ещё не отправлял баг-репорты.</div>}
+      </aside>
+    </div>
+  </div>;
+}
+
+function AdminPage() {
+  const [stats, setStats] = useState<any>(null); const [users, setUsers] = useState<any[]>([]); const [logs, setLogs] = useState<any[]>([]); const [jobs, setJobs] = useState<any[]>([]); const [categories, setCategories] = useState<any[]>([]); const [bugs, setBugs] = useState<any[]>([]); const [newCategory, setNewCategory] = useState('');
+  const load = () => Promise.all([api('/api/admin/dashboard'), api('/api/admin/users'), api('/api/admin/audit'), api('/api/admin/processing'), api('/api/admin/categories'), api('/api/admin/bugs')]).then(([a, b, c, d, e, f]: any) => { setStats(a); setUsers(b.users); setLogs(c.logs); setJobs(d.jobs); setCategories(e.categories); setBugs(f.bugs); });
+  useEffect(() => { void load(); }, []);
+  const role = async (id: string, value: string) => { await api(`/api/admin/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role: value }) }); await load(); };
+  const ban = async (id: string) => { await api(`/api/admin/users/${id}/ban`, { method: 'PATCH' }); await load(); };
+  const retry = async (id: string) => { await api(`/api/admin/processing/${id}/retry`, { method: 'POST' }); await load(); };
+  const createCategory = async (event: FormEvent) => { event.preventDefault(); if (!newCategory.trim()) return; await api('/api/admin/categories', { method: 'POST', body: JSON.stringify({ name: newCategory, description: '' }) }); setNewCategory(''); await load(); };
+  const toggleCategory = async (category: any) => { await api(`/api/admin/categories/${category.id}`, { method: 'PATCH', body: JSON.stringify({ name: category.name, description: category.description || '', active: !category.active }) }); await load(); };
+  const updateBug = async (bug: any, status: string) => { const notes = prompt('Комментарий для автора баг-репорта:', bug.admin_notes || '') ?? bug.admin_notes ?? ''; await api(`/api/admin/bugs/${bug.id}`, { method: 'PATCH', body: JSON.stringify({ status, notes }) }); await load(); };
+  return <div className="page"><SectionTitle icon={<Crown />} title="Администрация" sub="Права, баг-репорты, очередь обработки, категории и аудит." />{stats && <div className="stat-grid"><Stat n={stats.users} label="Пользователи" /><Stat n={stats.videos} label="Видео" /><Stat n={stats.views} label="Просмотры" /><Stat n={stats.reports} label="Жалобы" /><Stat n={stats.bugs} label="Баги" /><Stat n={stats.queued} label="В очереди" /><Stat n={stats.processing} label="Кодируется" /></div>}
+    <section className="panel"><div className="panel-heading"><div><h2>Баг-репорты</h2><p>Пользовательские отчёты об ошибках. Критические и новые идут первыми.</p></div></div><div className="table-wrap"><table><thead><tr><th>Важность</th><th>Проблема</th><th>Автор</th><th>Статус</th><th>Дата</th><th>Действие</th></tr></thead><tbody>{bugs.map(bug => <tr key={bug.id}><td><span className={`severity ${bug.severity}`}>{bug.severity}</span></td><td><b>{bug.title}</b><small>{bug.description}</small></td><td>{bug.reporter_name}<small>@{bug.reporter_username}</small></td><td><span className={`bug-status ${bug.status}`}>{bug.status}</span></td><td>{date(bug.created_at)}</td><td><select value={bug.status} onChange={e => updateBug(bug, e.target.value)}><option value="open">open</option><option value="triaged">triaged</option><option value="in_progress">in progress</option><option value="resolved">resolved</option><option value="closed">closed</option></select></td></tr>)}</tbody></table></div>{!bugs.length && <div className="empty">Баг-репортов пока нет. Подозрительно спокойно.</div>}</section>
+    <section className="panel"><h2>Очередь обработки</h2><div className="table-wrap"><table><thead><tr><th>Видео</th><th>Автор</th><th>Статус</th><th>Стадия</th><th>Прогресс</th><th></th></tr></thead><tbody>{jobs.map(job => <tr key={job.id}><td>{job.title}</td><td>{job.creator_name}</td><td>{job.status}</td><td>{stageLabel(job.stage)}</td><td>{job.progress}%</td><td>{job.status === 'failed' && <button onClick={() => retry(job.id)}>Повторить</button>}</td></tr>)}</tbody></table></div></section>
+    <section className="panel"><h2>Категории</h2><form className="inline-create" onSubmit={createCategory}><input value={newCategory} onChange={e => setNewCategory(e.target.value)} placeholder="Новая категория" /><button className="primary">Добавить</button></form><div className="category-admin-list">{categories.map(category => <div key={category.id}><div><strong>{category.name}</strong><span>{category.description}</span></div><button className={category.active ? 'secondary' : 'primary'} onClick={() => toggleCategory(category)}>{category.active ? 'Отключить' : 'Включить'}</button></div>)}</div></section>
+    <section className="panel"><h2>Пользователи и роли</h2><div className="table-wrap"><table><thead><tr><th>Пользователь</th><th>Email</th><th>Роль</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>{users.map(u => <tr key={u.id}><td><b>{u.display_name}</b><small>@{u.username}</small></td><td>{u.email}</td><td><select value={u.role} onChange={e => role(u.id, e.target.value)}><option value="user">user</option><option value="moderator">moderator</option><option value="admin">admin</option></select></td><td>{u.banned_at ? <span className="danger">BAN</span> : 'active'}</td><td><button onClick={() => ban(u.id)}>{u.banned_at ? 'Разбанить' : 'Забанить'}</button></td></tr>)}</tbody></table></div></section>
+    <section className="panel"><h2>Audit log</h2><div className="audit-list">{logs.map(log => <div key={log.id}><b>{log.actor_name}</b><code>{log.action}</code><span>{log.target_type}:{log.target_id.slice(0, 8)}</span><small>{date(log.created_at)}</small></div>)}</div></section>
+  </div>;
+}
+
+function SquadsPage() {
+  const [squads, setSquads] = useState<any[]>([]);
+  useEffect(() => { api('/api/squads').then((r: any) => setSquads(r.squads)); }, []);
+  return <div className="page"><SectionTitle icon={<Users />} title="Сквады" sub="Группы авторов и участников." />{squads.length ? <div>{squads.map(s => <div className="panel" key={s.id}><h3>{s.name}</h3><p>{s.description}</p></div>)}</div> : <div className="empty">Сквадов пока нет.</div>}</div>;
+}
+
+function AuthPage() {
+  const { user, refresh } = useAuth(); const nav = useNavigate(); const [mode, setMode] = useState<'login' | 'register'>('login'); const [error, setError] = useState('');
+  if (user) return <Navigate to="/" replace />;
+  const submit = async (event: FormEvent<HTMLFormElement>) => { event.preventDefault(); const data = Object.fromEntries(new FormData(event.currentTarget)); try { await api(`/api/auth/${mode}`, { method: 'POST', body: JSON.stringify(data) }); await refresh(); nav('/'); } catch (e: any) { setError(e.message); } };
+  return <div className="auth-page"><Link className="brand auth-brand" to="/"><img className="brand-logo" src="/nekostream-logo.png" alt="" />NekoStream</Link><div className="auth-card"><div className="auth-art"><span>猫</span><h1>С возвращением.</h1><p>Видео, эфиры, авторы — без лишнего шума.</p></div><div className="auth-form"><div className="segmented"><button className={mode === 'login' ? 'on' : ''} onClick={() => setMode('login')}>Вход</button><button className={mode === 'register' ? 'on' : ''} onClick={() => setMode('register')}>Регистрация</button></div>{error && <ErrorBox message={error} />}<form onSubmit={submit}><label>Email<input name="email" type="email" required /></label>{mode === 'register' && <><label>Логин<input name="username" minLength={3} required /></label><label>Отображаемое имя<input name="displayName" minLength={2} required /></label></>}<label>Пароль<input name="password" type="password" minLength={8} required /></label><button className="primary">{mode === 'login' ? 'Войти' : 'Создать аккаунт'}</button></form><small>Первый admin назначается только серверной командой.</small></div></div></div>;
+}
+function NotFound() { return <div className="page-center"><h1>404</h1><p>Кот утащил эту страницу.</p><Link className="primary" to="/">На главную</Link></div>; }
+
+export default App;

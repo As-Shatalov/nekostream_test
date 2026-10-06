@@ -1,0 +1,1219 @@
+import express, { type NextFunction, type Request, type Response } from 'express';
+import cookieParser from 'cookie-parser';
+import helmet from 'helmet';
+import { rateLimit } from 'express-rate-limit';
+import multer from 'multer';
+import bcrypt from 'bcryptjs';
+import { z } from 'zod';
+import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { basename, extname, resolve } from 'node:path';
+import { createHash } from 'node:crypto';
+import { isIP } from 'node:net';
+import { db, getVideoTags, notify, now, publicUser, setVideoTags, slugify, uid } from './db.ts';
+import { optionalUser, requireAuth, requireRole, setAuthCookie, signUser } from './auth.ts';
+import { startTranscodeWorkers } from './transcoder.ts';
+
+const app = express();
+const port = Number(process.env.PORT || 4000);
+const uploadsDir = resolve('./data/uploads');
+const mediaDir = resolve('./data/transcoded');
+mkdirSync(uploadsDir, { recursive: true });
+mkdirSync(mediaDir, { recursive: true });
+
+const VIEW_COUNT_AFTER_SECONDS = Math.max(1, Math.min(120, Number(process.env.VIEW_COUNT_AFTER_SECONDS || 10) || 10));
+const VIEW_DEDUPE_MINUTES = Math.max(1, Math.min(24 * 60, Number(process.env.VIEW_DEDUPE_MINUTES || 60) || 60));
+const VIEW_KEY_SECRET = process.env.VIEW_KEY_SECRET || process.env.JWT_SECRET || 'nekostream-dev-view-key';
+
+function buildViewerKey(req: Request, user: any) {
+  const identity = user
+    ? `user:${user.id}`
+    : `anon:${req.ip || req.socket.remoteAddress || 'unknown'}:${req.get('user-agent') || 'unknown'}`;
+
+  return createHash('sha256')
+    .update(`${VIEW_KEY_SECRET}:${identity}`)
+    .digest('hex');
+}
+
+function thresholdForVideo(durationSeconds: number) {
+  if (Number.isFinite(durationSeconds) && durationSeconds > 0 && durationSeconds < VIEW_COUNT_AFTER_SECONDS) {
+    return Math.max(1, durationSeconds / 2);
+  }
+
+  return VIEW_COUNT_AFTER_SECONDS;
+}
+
+/**
+ * Express 5 path parameters may be typed as string | string[] because wildcard
+ * parameters can contain multiple path segments. NekoStream routes use scalar
+ * parameters, so normalize them in one place before passing values to SQLite
+ * or other functions that require a plain string.
+ */
+function routeParam(req: Request, name: string): string {
+  const value = req.params[name];
+
+  // These routes use scalar parameters such as :id and :username.
+  // Express 5 types also account for wildcard params (string[]), so narrow
+  // explicitly before values reach SQLite or other scalar-only APIs.
+  if (typeof value !== 'string' || value.length === 0) {
+    throw new Error(`Invalid route parameter: ${name}`);
+  }
+
+  return value;
+}
+
+const allowedOrigins = new Set(
+  (
+    process.env.APP_ORIGINS ||
+    process.env.ALLOWED_ORIGINS ||
+    'http://127.0.0.1:5173,http://localhost:5173'
+  )
+    .split(',')
+    .map(value => value.trim())
+    .filter(Boolean)
+);
+
+const allowLanOriginsInDev =
+  process.env.DEV_ALLOW_LAN_ORIGINS !== 'false' &&
+  process.env.NODE_ENV !== 'production';
+
+function isPrivateIPv4(hostname: string) {
+  if (isIP(hostname) !== 4) return false;
+
+  const parts = hostname.split('.').map(Number);
+  const [a, b] = parts;
+
+  if (a === 10) return true;
+  if (a === 172 && b >= 16 && b <= 31) return true;
+  if (a === 192 && b === 168) return true;
+
+  return false;
+}
+
+function isDevelopmentOriginAllowed(origin: string) {
+  if (!allowLanOriginsInDev) return false;
+
+  try {
+    const url = new URL(origin);
+
+    // Development UI is intentionally HTTP. Production origins must still be
+    // explicitly listed in APP_ORIGINS.
+    if (url.protocol !== 'http:') return false;
+
+    if (['localhost', '127.0.0.1', '::1'].includes(url.hostname)) return true;
+    return isPrivateIPv4(url.hostname);
+  } catch {
+    return false;
+  }
+}
+
+app.disable('x-powered-by');
+app.set('trust proxy', 'loopback');
+app.use(helmet({
+  crossOriginResourcePolicy: { policy: 'cross-origin' },
+  contentSecurityPolicy: {
+    directives: {
+      defaultSrc: ["'self'"],
+      imgSrc: ["'self'", 'data:', 'blob:', 'https:'],
+      mediaSrc: ["'self'", 'blob:', 'https:'],
+      connectSrc: ["'self'", 'https:', 'ws:', 'wss:'],
+      styleSrc: ["'self'", "'unsafe-inline'"],
+      scriptSrc: ["'self'"],
+      objectSrc: ["'none'"],
+      frameAncestors: ["'none'"]
+    }
+  }
+}));
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+app.use(cookieParser());
+
+async function canAccessStoredVideo(req: Request, video: any) {
+  if (!video) return false;
+  if (video.status === 'published' && ['public', 'unlisted'].includes(video.visibility)) return true;
+  const user = await optionalUser(req);
+  if (!user) return false;
+  return user.id === video.creator_id || ['moderator', 'admin'].includes(user.role);
+}
+
+app.use('/uploads', async (req, res, next) => {
+  try {
+    const publicPath = `/uploads${req.path.startsWith('/') ? req.path : `/${req.path}`}`;
+    const video = db.prepare(`
+      SELECT id,creator_id,status,visibility
+      FROM videos
+      WHERE original_video_url=? OR thumbnail_url=?
+      LIMIT 1
+    `).get(publicPath, publicPath) as any;
+    if (!(await canAccessStoredVideo(req, video))) return res.status(404).end();
+    next();
+  } catch (error) { next(error); }
+}, express.static(uploadsDir, { maxAge: '1h', fallthrough: false, dotfiles: 'deny' }));
+
+app.use('/media', async (req, res, next) => {
+  try {
+    const videoId = req.path.split('/').filter(Boolean)[0] || '';
+    const video = db.prepare('SELECT id,creator_id,status,visibility FROM videos WHERE id=?').get(videoId) as any;
+    if (!(await canAccessStoredVideo(req, video))) return res.status(404).end();
+    next();
+  } catch (error) { next(error); }
+}, express.static(mediaDir, { maxAge: '1h', fallthrough: false, dotfiles: 'deny' }));
+
+const authLimit = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false });
+const writeLimit = rateLimit({ windowMs: 60_000, limit: 45, standardHeaders: 'draft-8', legacyHeaders: false });
+const uploadLimit = rateLimit({ windowMs: 60 * 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
+const bugReportLimit = rateLimit({ windowMs: 60 * 60_000, limit: 5, standardHeaders: 'draft-8', legacyHeaders: false });
+
+function originGuard(req: Request, res: Response, next: NextFunction) {
+  if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
+
+  const origin = req.get('origin');
+  if (!origin) return next(); // CLI/local scripts have no Origin header.
+
+  try {
+    // Same-origin requests remain valid even behind a reverse proxy that
+    // preserves the public Host header.
+    if (new URL(origin).host === req.get('host')) return next();
+  } catch {
+    return res.status(403).json({ error: 'Некорректный Origin запроса' });
+  }
+
+  if (allowedOrigins.has(origin) || isDevelopmentOriginAllowed(origin)) return next();
+
+  console.warn(`[security] blocked origin: ${origin} ${req.method} ${req.originalUrl}`);
+  return res.status(403).json({ error: 'Origin запроса не разрешён' });
+}
+app.use(originGuard);
+
+const videoSelect = `
+SELECT v.*, u.username, u.display_name AS creator_name, u.avatar_url AS creator_avatar,
+       (SELECT COUNT(*) FROM follows f WHERE f.creator_id = u.id) AS followers
+FROM videos v JOIN users u ON u.id = v.creator_id`;
+
+function fail(res: Response, error: unknown, code = 400) {
+  const message = error instanceof z.ZodError
+    ? error.issues[0]?.message
+    : error instanceof Error
+      ? error.message
+      : 'Ошибка запроса';
+  return res.status(code).json({ error: message });
+}
+
+function audit(actorId: string, action: string, targetType: string, targetId: string, metadata: unknown = {}) {
+  db.prepare('INSERT INTO audit_logs (id,actor_id,action,target_type,target_id,metadata,created_at) VALUES (?,?,?,?,?,?,?)')
+    .run(uid(), actorId, action, targetType, targetId, JSON.stringify(metadata), now());
+}
+
+function hydrateVideo(video: any) {
+  return video ? { ...video, tags: getVideoTags(video.id) } : video;
+}
+function hydrateVideos(rows: any[]) {
+  return rows.map(hydrateVideo);
+}
+
+function cleanText(value: string, max = 10_000) {
+  return value.normalize('NFKC').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, max);
+}
+
+function parseTags(raw: unknown, fallback = false) {
+  if (raw === undefined && fallback) return [process.env.DEFAULT_VIDEO_TAG || 'NekoStream'];
+  const parts = Array.isArray(raw) ? raw.map(String) : String(raw ?? '').split(',');
+  return [...new Set(parts.map(value => cleanText(value, 40)).filter(value => value.length >= 1))].slice(0, 12);
+}
+
+function assertCategory(name: string) {
+  const row = db.prepare('SELECT name FROM categories WHERE active=1 AND name=? COLLATE NOCASE').get(name) as any;
+  if (!row) throw new Error('Такой категории нет или она отключена');
+  return row.name as string;
+}
+
+function recommendationScore(v: any, affinities: Set<string>, followedCreators: Set<string>) {
+  const ageHours = Math.max(1, (Date.now() - new Date(v.published_at).getTime()) / 3_600_000);
+  const recency = Math.exp(-ageHours / 96) * 2.2;
+  const popularity = Math.log10(Number(v.views) + 10) / 3;
+  const engagement = (Number(v.likes) + Number(v.favorites_count) * 1.4 + Number(v.comments_count) * 1.8) / Math.max(100, Number(v.views));
+  const affinity = affinities.has(v.category) ? 0.9 : 0;
+  const followed = followedCreators.has(v.creator_id) ? 1.4 : 0;
+  return recency + popularity + engagement + affinity + followed;
+}
+
+function looksLikeVideo(path: string) {
+  const head = readFileSync(path).subarray(0, 16);
+  const ascii = head.toString('ascii');
+  const mp4 = ascii.slice(4, 8) === 'ftyp';
+  const webm = head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3;
+  const hls = head.toString('utf8').includes('#EXTM3U');
+  return mp4 || webm || hls;
+}
+
+function looksLikeImage(path: string) {
+  const head = readFileSync(path).subarray(0, 16);
+  const png = head.length >= 8 && head[0] === 0x89 && head.toString('ascii', 1, 4) === 'PNG';
+  const jpg = head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  const webp = head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP';
+  return png || jpg || webp;
+}
+
+function safeUploadExtension(file: Express.Multer.File) {
+  const original = extname(file.originalname).toLowerCase();
+  if (file.fieldname === 'video') {
+    if (file.mimetype === 'video/mp4') return '.mp4';
+    if (file.mimetype === 'video/webm') return '.webm';
+    if (['application/x-mpegURL', 'application/vnd.apple.mpegurl'].includes(file.mimetype)) return '.m3u8';
+    if (file.mimetype === 'application/octet-stream' && ['.mp4', '.webm', '.m3u8'].includes(original)) return original;
+    return '.bin';
+  }
+  if (file.mimetype === 'image/png') return '.png';
+  if (file.mimetype === 'image/webp') return '.webp';
+  return '.jpg';
+}
+
+app.get('/api/health', (_req, res) => res.json({
+  ok: true,
+  service: 'NekoStream API',
+  workers: Number(process.env.TRANSCODE_WORKERS || 1)
+}));
+
+app.get('/api/meta/categories', (_req, res) => {
+  const categories = db.prepare('SELECT id,slug,name,description FROM categories WHERE active=1 ORDER BY sort_order,name').all();
+  res.json({ categories, defaultTag: process.env.DEFAULT_VIDEO_TAG || 'NekoStream' });
+});
+app.get('/api/tags/suggest', (req, res) => {
+  const q = `%${cleanText(String(req.query.q || ''), 40)}%`;
+  const tags = db.prepare(`
+    SELECT t.id,t.name,t.slug,COUNT(vt.video_id) usage_count
+    FROM tags t LEFT JOIN video_tags vt ON vt.tag_id=t.id
+    WHERE t.name LIKE ? COLLATE NOCASE
+    GROUP BY t.id ORDER BY usage_count DESC,t.name LIMIT 20
+  `).all(q);
+  res.json({ tags });
+});
+
+// AUTH
+app.post('/api/auth/register', authLimit, async (req, res) => {
+  try {
+    const data = z.object({
+      email: z.string().email(),
+      username: z.string().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/, 'Логин: только латиница, цифры и _'),
+      displayName: z.string().min(2).max(40),
+      password: z.string().min(8).max(100)
+    }).parse(req.body);
+    const id = uid();
+    db.prepare('INSERT INTO users (id,email,username,display_name,password_hash,created_at) VALUES (?,?,?,?,?,?)')
+      .run(id, data.email.toLowerCase(), data.username.toLowerCase(), cleanText(data.displayName, 40), await bcrypt.hash(data.password, 12), now());
+    setAuthCookie(res, await signUser(id));
+    res.status(201).json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)) });
+  } catch (error) {
+    fail(res, error, String(error).includes('UNIQUE') ? 409 : 400);
+  }
+});
+
+app.post('/api/auth/login', authLimit, async (req, res) => {
+  try {
+    const data = z.object({ email: z.string().email(), password: z.string().min(1) }).parse(req.body);
+    const row = db.prepare('SELECT * FROM users WHERE email=?').get(data.email.toLowerCase()) as any;
+    if (!row || !(await bcrypt.compare(data.password, row.password_hash))) return res.status(401).json({ error: 'Неверная почта или пароль' });
+    if (row.banned_at) return res.status(403).json({ error: 'Аккаунт заблокирован' });
+    setAuthCookie(res, await signUser(row.id));
+    res.json({ user: publicUser(row) });
+  } catch (error) { fail(res, error); }
+});
+
+app.post('/api/auth/logout', (_req, res) => {
+  res.clearCookie('nekostream_token', { path: '/' });
+  res.json({ ok: true });
+});
+app.get('/api/auth/me', async (req, res) => res.json({ user: await optionalUser(req) }));
+
+// DISCOVERY / SEARCH
+app.get('/api/videos', async (req, res) => {
+  const sort = String(req.query.sort || 'recommended');
+  const category = req.query.category ? String(req.query.category) : '';
+  const tag = req.query.tag ? cleanText(String(req.query.tag), 40) : '';
+  const q = req.query.q ? cleanText(String(req.query.q), 100) : '';
+  const user = await optionalUser(req);
+  const params: any[] = [];
+  let where = ` WHERE v.status='published' AND v.visibility='public' `;
+  if (category) { where += ' AND v.category = ? '; params.push(category); }
+  if (tag) {
+    where += ` AND EXISTS (SELECT 1 FROM video_tags vt JOIN tags t ON t.id=vt.tag_id WHERE vt.video_id=v.id AND t.name=? COLLATE NOCASE) `;
+    params.push(tag);
+  }
+  if (q) {
+    where += ` AND (
+      v.title LIKE ? OR v.description LIKE ? OR u.display_name LIKE ? OR
+      EXISTS (SELECT 1 FROM video_tags vt JOIN tags t ON t.id=vt.tag_id WHERE vt.video_id=v.id AND t.name LIKE ? COLLATE NOCASE)
+    ) `;
+    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
+  }
+  const rows = db.prepare(videoSelect + where + ' ORDER BY v.published_at DESC LIMIT 80').all(...params) as any[];
+  if (sort === 'latest') return res.json({ videos: hydrateVideos(rows) });
+  if (sort === 'top') return res.json({ videos: hydrateVideos([...rows].sort((a, b) => Number(b.views) - Number(a.views))) });
+
+  const affinities = new Set<string>();
+  const followedCreators = new Set<string>();
+  if (user) {
+    const cats = db.prepare(`SELECT v.category,COUNT(*) c FROM history h JOIN videos v ON v.id=h.video_id WHERE h.user_id=? GROUP BY v.category ORDER BY c DESC LIMIT 3`).all(user.id) as any[];
+    cats.forEach(row => affinities.add(row.category));
+    const follows = db.prepare('SELECT creator_id FROM follows WHERE follower_id=?').all(user.id) as any[];
+    follows.forEach(row => followedCreators.add(row.creator_id));
+  }
+  const videos = rows.map(video => {
+    const score = recommendationScore(video, affinities, followedCreators);
+    const why = followedCreators.has(video.creator_id)
+      ? 'Автор из ваших подписок'
+      : affinities.has(video.category)
+        ? `Вы часто смотрите ${video.category}`
+        : Number(video.views) > 5000 ? 'Популярно сейчас' : 'Свежее видео';
+    return { ...hydrateVideo(video), recommendation_score: Number(score.toFixed(3)), why_recommended: why };
+  }).sort((a, b) => b.recommendation_score - a.recommendation_score);
+  res.json({ videos });
+});
+
+app.get('/api/videos/top', (req, res) => {
+  const window = String(req.query.window || '7d');
+  let since = '1970-01-01T00:00:00.000Z';
+  if (window === '24h') since = new Date(Date.now() - 86_400_000).toISOString();
+  if (window === '7d') since = new Date(Date.now() - 7 * 86_400_000).toISOString();
+  const rows = db.prepare(`${videoSelect}
+    WHERE v.status='published' AND v.visibility='public'
+    ORDER BY (SELECT COUNT(*) FROM video_views vv WHERE vv.video_id=v.id AND vv.created_at>=?)*50 + v.views DESC
+    LIMIT 30`).all(since) as any[];
+  res.json({ videos: hydrateVideos(rows) });
+});
+
+app.get('/api/search', (req, res) => {
+  const raw = cleanText(String(req.query.q || ''), 100);
+  const q = `%${raw}%`;
+  const videos = db.prepare(videoSelect + ` WHERE v.status='published' AND v.visibility='public' AND (
+    v.title LIKE ? OR v.description LIKE ? OR EXISTS (
+      SELECT 1 FROM video_tags vt JOIN tags t ON t.id=vt.tag_id WHERE vt.video_id=v.id AND t.name LIKE ? COLLATE NOCASE
+    )) LIMIT 40`).all(q, q, q) as any[];
+  const creators = db.prepare(`SELECT id,username,display_name,avatar_url,bio,(SELECT COUNT(*) FROM follows WHERE creator_id=users.id) followers FROM users WHERE username LIKE ? OR display_name LIKE ? LIMIT 20`).all(q, q);
+  const tags = db.prepare(`SELECT t.name,t.slug,COUNT(vt.video_id) usage_count FROM tags t LEFT JOIN video_tags vt ON vt.tag_id=t.id WHERE t.name LIKE ? COLLATE NOCASE GROUP BY t.id ORDER BY usage_count DESC LIMIT 12`).all(q);
+  res.json({ videos: hydrateVideos(videos), creators, tags });
+});
+
+app.get('/api/videos/:id', async (req, res) => {
+  const video = db.prepare(videoSelect + ' WHERE v.id=?').get(routeParam(req, 'id')) as any;
+  const user = await optionalUser(req);
+  const staffOrOwner = !!user && (user.id === video?.creator_id || ['moderator', 'admin'].includes(user.role));
+  const normallyVisible = !!video && video.status === 'published' && ['public', 'unlisted'].includes(video.visibility);
+  if (!video || (!normallyVisible && !staffOrOwner)) return res.status(404).json({ error: 'Видео не найдено' });
+  let viewer = { liked: false, disliked: false, favorite: false, watchLater: false, following: false };
+  if (user) {
+    const reaction = db.prepare('SELECT reaction FROM video_reactions WHERE user_id=? AND video_id=?').get(user.id, video.id) as any;
+    viewer = {
+      liked: reaction?.reaction === 'like',
+      disliked: reaction?.reaction === 'dislike',
+      favorite: !!db.prepare('SELECT 1 FROM favorites WHERE user_id=? AND video_id=?').get(user.id, video.id),
+      watchLater: !!db.prepare('SELECT 1 FROM watch_later WHERE user_id=? AND video_id=?').get(user.id, video.id),
+      following: !!db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND creator_id=?').get(user.id, video.creator_id)
+    };
+  }
+  const related = db.prepare(videoSelect + ` WHERE v.id<>? AND v.status='published' AND v.visibility='public' AND v.category=? ORDER BY v.views DESC LIMIT 10`).all(video.id, video.category) as any[];
+  const variants = db.prepare('SELECT height,width,bitrate,url,codec FROM video_variants WHERE video_id=? ORDER BY height DESC').all(video.id);
+  res.json({ video: hydrateVideo(video), viewer, variants, related: hydrateVideos(related) });
+});
+
+app.post('/api/videos/:id/view', writeLimit, async (req, res) => {
+  try {
+    const data = z.object({
+      sessionId: z.string().min(8).max(100),
+      watchSeconds: z.number().min(0).max(86_400),
+      currentTime: z.number().min(0).max(86_400).optional(),
+      completion: z.number().min(0).max(1)
+    }).parse(req.body);
+
+    const video = db.prepare('SELECT id,creator_id,duration_seconds,views FROM videos WHERE id=?').get(routeParam(req, 'id')) as any;
+    if (!video) return res.status(404).json({ error: 'Видео не найдено' });
+
+    const user = await optionalUser(req);
+    const viewerKey = buildViewerKey(req, user);
+    const stamp = now();
+    const watchSeconds = Math.floor(data.watchSeconds);
+    const currentTime = Math.max(0, data.currentTime ?? data.watchSeconds);
+    const threshold = thresholdForVideo(Number(video.duration_seconds || 0));
+
+    let row = db.prepare(`
+      SELECT id,watch_seconds,counted
+      FROM video_views
+      WHERE video_id=? AND session_id=?
+      LIMIT 1
+    `).get(routeParam(req, 'id'), data.sessionId) as any;
+
+    if (!row) {
+      const id = uid();
+      db.prepare(`
+        INSERT INTO video_views (
+          id,video_id,user_id,session_id,viewer_key,watch_seconds,current_position,
+          completion,counted,counted_at,last_seen_at,created_at
+        ) VALUES (?,?,?,?,?,?,?,?,0,NULL,?,?)
+      `).run(
+        id,
+        routeParam(req, 'id'),
+        user?.id || null,
+        data.sessionId,
+        viewerKey,
+        watchSeconds,
+        currentTime,
+        data.completion,
+        stamp,
+        stamp
+      );
+      row = { id, watch_seconds: watchSeconds, counted: 0 };
+    } else {
+      db.prepare(`
+        UPDATE video_views
+        SET
+          user_id=COALESCE(user_id,?),
+          viewer_key=?,
+          watch_seconds=MAX(watch_seconds,?),
+          current_position=?,
+          completion=MAX(completion,?),
+          last_seen_at=?
+        WHERE id=?
+      `).run(
+        user?.id || null,
+        viewerKey,
+        watchSeconds,
+        currentTime,
+        data.completion,
+        stamp,
+        row.id
+      );
+      row.watch_seconds = Math.max(Number(row.watch_seconds || 0), watchSeconds);
+    }
+
+    let countedView = false;
+    if (!row.counted && Number(row.watch_seconds) >= threshold) {
+      const cutoff = new Date(Date.now() - VIEW_DEDUPE_MINUTES * 60_000).toISOString();
+      const recentCredit = db.prepare(`
+        SELECT id
+        FROM video_views
+        WHERE
+          video_id=?
+          AND viewer_key=?
+          AND counted=1
+          AND counted_at>=?
+          AND id<>?
+        LIMIT 1
+      `).get(routeParam(req, 'id'), viewerKey, cutoff, row.id);
+
+      if (!recentCredit) {
+        db.prepare('UPDATE video_views SET counted=1,counted_at=? WHERE id=?').run(stamp, row.id);
+        db.prepare('UPDATE videos SET views=views+1 WHERE id=?').run(routeParam(req, 'id'));
+        countedView = true;
+      }
+    }
+
+    if (user) {
+      db.prepare(`
+        INSERT INTO history (user_id,video_id,progress_seconds,last_watched_at)
+        VALUES (?,?,?,?)
+        ON CONFLICT(user_id,video_id)
+        DO UPDATE SET
+          progress_seconds=excluded.progress_seconds,
+          last_watched_at=excluded.last_watched_at
+      `).run(user.id, routeParam(req, 'id'), Math.floor(currentTime), stamp);
+    }
+
+    const publicViews = Number((db.prepare('SELECT views FROM videos WHERE id=?').get(routeParam(req, 'id')) as any)?.views || 0);
+    res.json({
+      ok: true,
+      countedView,
+      publicViews,
+      watchSeconds: Number(row.watch_seconds),
+      viewThresholdSeconds: threshold,
+      dedupeMinutes: VIEW_DEDUPE_MINUTES
+    });
+  } catch (error) { fail(res, error); }
+});
+
+// REACTIONS / SOCIAL
+app.post('/api/videos/:id/reaction', writeLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const { reaction } = z.object({ reaction: z.enum(['like', 'dislike', 'none']) }).parse(req.body);
+    const old = db.prepare('SELECT reaction FROM video_reactions WHERE user_id=? AND video_id=?').get(user.id, routeParam(req, 'id')) as any;
+    if (old) {
+      const column = old.reaction === 'like' ? 'likes' : 'dislikes';
+      db.prepare(`UPDATE videos SET ${column}=MAX(0,${column}-1) WHERE id=?`).run(routeParam(req, 'id'));
+    }
+    db.prepare('DELETE FROM video_reactions WHERE user_id=? AND video_id=?').run(user.id, routeParam(req, 'id'));
+    if (reaction !== 'none') {
+      db.prepare('INSERT INTO video_reactions (user_id,video_id,reaction,created_at) VALUES (?,?,?,?)').run(user.id, routeParam(req, 'id'), reaction, now());
+      const column = reaction === 'like' ? 'likes' : 'dislikes';
+      db.prepare(`UPDATE videos SET ${column}=${column}+1 WHERE id=?`).run(routeParam(req, 'id'));
+    }
+    res.json({ ok: true });
+  } catch (error) { fail(res, error); }
+});
+
+for (const [path, table, counter] of [['favorite', 'favorites', 'favorites_count'], ['watch-later', 'watch_later', null]] as const) {
+  app.post(`/api/videos/:id/${path}`, writeLimit, requireAuth, (req, res) => {
+    const user = (req as any).user;
+    const old = db.prepare(`SELECT 1 FROM ${table} WHERE user_id=? AND video_id=?`).get(user.id, routeParam(req, 'id'));
+    if (old) {
+      db.prepare(`DELETE FROM ${table} WHERE user_id=? AND video_id=?`).run(user.id, routeParam(req, 'id'));
+      if (counter) db.prepare(`UPDATE videos SET ${counter}=MAX(0,${counter}-1) WHERE id=?`).run(routeParam(req, 'id'));
+    } else {
+      db.prepare(`INSERT INTO ${table} (user_id,video_id,created_at) VALUES (?,?,?)`).run(user.id, routeParam(req, 'id'), now());
+      if (counter) db.prepare(`UPDATE videos SET ${counter}=${counter}+1 WHERE id=?`).run(routeParam(req, 'id'));
+    }
+    res.json({ active: !old });
+  });
+}
+
+app.post('/api/creators/:id/follow', writeLimit, requireAuth, (req, res) => {
+  const user = (req as any).user;
+  if (user.id === routeParam(req, 'id')) return res.status(400).json({ error: 'Нельзя подписаться на себя' });
+  const old = db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND creator_id=?').get(user.id, routeParam(req, 'id'));
+  if (old) db.prepare('DELETE FROM follows WHERE follower_id=? AND creator_id=?').run(user.id, routeParam(req, 'id'));
+  else {
+    db.prepare('INSERT INTO follows (follower_id,creator_id,created_at) VALUES (?,?,?)').run(user.id, routeParam(req, 'id'), now());
+    notify(routeParam(req, 'id'), 'new_follower', `${user.display_name} подписался на вас.`, { actorId: user.id, targetType: 'user', targetId: user.id });
+  }
+  res.json({ following: !old });
+});
+
+// COMMENTS
+app.get('/api/videos/:id/comments', (req, res) => {
+  const rows = db.prepare(`SELECT c.*,u.username,u.display_name,u.avatar_url FROM comments c JOIN users u ON u.id=c.user_id WHERE c.video_id=? AND c.hidden=0 ORDER BY c.pinned DESC,c.likes DESC,c.created_at DESC`).all(routeParam(req, 'id'));
+  res.json({ comments: rows });
+});
+app.post('/api/videos/:id/comments', writeLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const data = z.object({ body: z.string().trim().min(1).max(2000), parentId: z.string().nullable().optional() }).parse(req.body);
+    const id = uid();
+    const body = cleanText(data.body, 2000);
+    db.prepare('INSERT INTO comments (id,video_id,user_id,parent_id,body,created_at) VALUES (?,?,?,?,?,?)').run(id, routeParam(req, 'id'), user.id, data.parentId || null, body, now());
+    db.prepare('UPDATE videos SET comments_count=comments_count+1 WHERE id=?').run(routeParam(req, 'id'));
+    const video = db.prepare('SELECT creator_id,title FROM videos WHERE id=?').get(routeParam(req, 'id')) as any;
+    if (video && video.creator_id !== user.id) notify(video.creator_id, 'comment', `${user.display_name} оставил комментарий к «${video.title}».`, { actorId: user.id, targetType: 'video', targetId: routeParam(req, 'id') });
+    const row = db.prepare(`SELECT c.*,u.username,u.display_name,u.avatar_url FROM comments c JOIN users u ON u.id=c.user_id WHERE c.id=?`).get(id);
+    res.status(201).json({ comment: row });
+  } catch (error) { fail(res, error); }
+});
+app.post('/api/comments/:id/like', writeLimit, requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const old = db.prepare('SELECT 1 FROM comment_likes WHERE user_id=? AND comment_id=?').get(user.id, routeParam(req, 'id'));
+  if (old) {
+    db.prepare('DELETE FROM comment_likes WHERE user_id=? AND comment_id=?').run(user.id, routeParam(req, 'id'));
+    db.prepare('UPDATE comments SET likes=MAX(0,likes-1) WHERE id=?').run(routeParam(req, 'id'));
+  } else {
+    db.prepare('INSERT INTO comment_likes (user_id,comment_id,created_at) VALUES (?,?,?)').run(user.id, routeParam(req, 'id'), now());
+    db.prepare('UPDATE comments SET likes=likes+1 WHERE id=?').run(routeParam(req, 'id'));
+  }
+  res.json({ liked: !old });
+});
+
+// USER CENTER / PROFILE / LIBRARY
+function libraryQuery(table: string) {
+  return `${videoSelect} JOIN ${table} l ON l.video_id=v.id WHERE l.user_id=? ORDER BY l.created_at DESC`;
+}
+app.get('/api/me/favorites', requireAuth, (req, res) => res.json({ videos: hydrateVideos(db.prepare(libraryQuery('favorites')).all((req as any).user.id) as any[]) }));
+app.get('/api/me/watch-later', requireAuth, (req, res) => res.json({ videos: hydrateVideos(db.prepare(libraryQuery('watch_later')).all((req as any).user.id) as any[]) }));
+app.get('/api/me/history', requireAuth, (req, res) => res.json({ videos: hydrateVideos(db.prepare(`${videoSelect} JOIN history h ON h.video_id=v.id WHERE h.user_id=? ORDER BY h.last_watched_at DESC`).all((req as any).user.id) as any[]) }));
+
+app.get('/api/me/following', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const creators = db.prepare(`
+    SELECT u.id,u.username,u.display_name,u.avatar_url,u.bio,
+      (SELECT COUNT(*) FROM follows f2 WHERE f2.creator_id=u.id) followers
+    FROM follows f JOIN users u ON u.id=f.creator_id
+    WHERE f.follower_id=? ORDER BY f.created_at DESC
+  `).all(user.id);
+  res.json({ creators });
+});
+
+app.get('/api/me/summary', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const scalar = (sql: string, ...params: any[]) => Number((db.prepare(sql).get(...params) as any)?.c || 0);
+  res.json({
+    user,
+    counts: {
+      notifications: scalar('SELECT COUNT(*) c FROM notifications WHERE user_id=? AND read_at IS NULL', user.id),
+      playlists: scalar('SELECT COUNT(*) c FROM playlists WHERE owner_id=?', user.id),
+      favorites: scalar('SELECT COUNT(*) c FROM favorites WHERE user_id=?', user.id),
+      watchLater: scalar('SELECT COUNT(*) c FROM watch_later WHERE user_id=?', user.id),
+      history: scalar('SELECT COUNT(*) c FROM history WHERE user_id=?', user.id),
+      following: scalar('SELECT COUNT(*) c FROM follows WHERE follower_id=?', user.id),
+      followers: scalar('SELECT COUNT(*) c FROM follows WHERE creator_id=?', user.id),
+      videos: scalar('SELECT COUNT(*) c FROM videos WHERE creator_id=?', user.id),
+      messages: scalar(`SELECT COUNT(*) c FROM messages m JOIN conversation_members cm ON cm.conversation_id=m.conversation_id WHERE cm.user_id=? AND (cm.last_read_at IS NULL OR m.created_at>cm.last_read_at) AND m.sender_id<>?`, user.id, user.id)
+    }
+  });
+});
+
+app.patch('/api/me/profile', writeLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const data = z.object({
+      displayName: z.string().min(2).max(40),
+      bio: z.string().max(500).default(''),
+      avatarUrl: z.string().max(1000).optional().default(''),
+      bannerUrl: z.string().max(1000).optional().default('')
+    }).parse(req.body);
+    for (const value of [data.avatarUrl, data.bannerUrl]) if (value) {
+      const url = new URL(value);
+      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Avatar/banner URL должен быть http(s)');
+    }
+    db.prepare('UPDATE users SET display_name=?,bio=?,avatar_url=?,banner_url=? WHERE id=?')
+      .run(cleanText(data.displayName, 40), cleanText(data.bio, 500), data.avatarUrl, data.bannerUrl, user.id);
+    res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)) });
+  } catch (error) { fail(res, error); }
+});
+
+app.get('/api/me/notifications', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const notifications = db.prepare(`SELECT n.*,u.display_name actor_name,u.avatar_url actor_avatar FROM notifications n LEFT JOIN users u ON u.id=n.actor_id WHERE n.user_id=? ORDER BY n.created_at DESC LIMIT 100`).all(user.id);
+  res.json({ notifications });
+});
+app.post('/api/me/notifications/read', writeLimit, requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const ids = z.object({ ids: z.array(z.string()).max(100).optional() }).parse(req.body).ids;
+  if (ids?.length) {
+    const stmt = db.prepare('UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE id=? AND user_id=?');
+    for (const id of ids) stmt.run(now(), id, user.id);
+  } else db.prepare('UPDATE notifications SET read_at=COALESCE(read_at,?) WHERE user_id=?').run(now(), user.id);
+  res.json({ ok: true });
+});
+
+app.get('/api/me/playlists', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const playlists = db.prepare(`SELECT p.*,(SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id) item_count FROM playlists p WHERE p.owner_id=? ORDER BY p.updated_at DESC`).all(user.id);
+  res.json({ playlists });
+});
+app.post('/api/me/playlists', writeLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const data = z.object({ title: z.string().min(1).max(100), description: z.string().max(1000).default(''), visibility: z.enum(['public', 'unlisted', 'private']).default('private') }).parse(req.body);
+    const id = uid(); const t = now();
+    db.prepare('INSERT INTO playlists (id,owner_id,title,description,visibility,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
+      .run(id, user.id, cleanText(data.title, 100), cleanText(data.description, 1000), data.visibility, t, t);
+    res.status(201).json({ playlist: db.prepare('SELECT * FROM playlists WHERE id=?').get(id) });
+  } catch (error) { fail(res, error); }
+});
+app.get('/api/playlists/:id', async (req, res) => {
+  const playlist = db.prepare(`SELECT p.*,u.username,u.display_name owner_name FROM playlists p JOIN users u ON u.id=p.owner_id WHERE p.id=?`).get(routeParam(req, 'id')) as any;
+  if (!playlist) return res.status(404).json({ error: 'Плейлист не найден' });
+  const viewer = await optionalUser(req);
+  if (playlist.visibility === 'private' && viewer?.id !== playlist.owner_id) return res.status(404).json({ error: 'Плейлист не найден' });
+  const videos = db.prepare(`${videoSelect} JOIN playlist_items pi ON pi.video_id=v.id WHERE pi.playlist_id=? AND (v.status='published' OR v.creator_id=?) ORDER BY pi.position,pi.added_at`).all(routeParam(req, 'id'), viewer?.id || '') as any[];
+  res.json({ playlist, videos: hydrateVideos(videos) });
+});
+app.post('/api/playlists/:id/videos/:videoId', writeLimit, requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const playlist = db.prepare('SELECT * FROM playlists WHERE id=? AND owner_id=?').get(routeParam(req, 'id'), user.id) as any;
+  if (!playlist) return res.status(404).json({ error: 'Плейлист не найден' });
+  const old = db.prepare('SELECT 1 FROM playlist_items WHERE playlist_id=? AND video_id=?').get(routeParam(req, 'id'), routeParam(req, 'videoId'));
+  if (old) db.prepare('DELETE FROM playlist_items WHERE playlist_id=? AND video_id=?').run(routeParam(req, 'id'), routeParam(req, 'videoId'));
+  else {
+    const position = Number((db.prepare('SELECT COALESCE(MAX(position),-1)+1 p FROM playlist_items WHERE playlist_id=?').get(routeParam(req, 'id')) as any).p || 0);
+    db.prepare('INSERT INTO playlist_items (playlist_id,video_id,position,added_at) VALUES (?,?,?,?)').run(routeParam(req, 'id'), routeParam(req, 'videoId'), position, now());
+  }
+  db.prepare('UPDATE playlists SET updated_at=? WHERE id=?').run(now(), routeParam(req, 'id'));
+  res.json({ active: !old });
+});
+
+app.get('/api/creator/:username', (req, res) => {
+  const creator = db.prepare(`SELECT id,username,display_name,avatar_url,banner_url,bio,created_at,(SELECT COUNT(*) FROM follows WHERE creator_id=users.id) followers FROM users WHERE username=?`).get(routeParam(req, 'username')) as any;
+  if (!creator) return res.status(404).json({ error: 'Автор не найден' });
+  const videos = db.prepare(videoSelect + ` WHERE v.creator_id=? AND v.status='published' AND v.visibility='public' ORDER BY v.published_at DESC`).all(creator.id) as any[];
+  const playlists = db.prepare(`SELECT id,title,description,visibility,updated_at,(SELECT COUNT(*) FROM playlist_items WHERE playlist_id=playlists.id) item_count FROM playlists WHERE owner_id=? AND visibility='public' ORDER BY updated_at DESC LIMIT 20`).all(creator.id);
+  res.json({ creator, videos: hydrateVideos(videos), playlists });
+});
+
+// STREAMS
+app.get('/api/streams', (_req, res) => {
+  const rows = db.prepare(`SELECT s.*,u.username,u.display_name creator_name,u.avatar_url creator_avatar FROM streams s JOIN users u ON u.id=s.creator_id ORDER BY CASE s.status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 ELSE 2 END,s.viewer_count DESC`).all();
+  res.json({ streams: rows });
+});
+app.get('/api/streams/:id', (req, res) => {
+  const stream = db.prepare(`SELECT s.*,u.username,u.display_name creator_name,u.avatar_url creator_avatar FROM streams s JOIN users u ON u.id=s.creator_id WHERE s.id=?`).get(routeParam(req, 'id'));
+  if (!stream) return res.status(404).json({ error: 'Стрим не найден' });
+  const chat = db.prepare(`SELECT m.*,u.display_name,u.avatar_url FROM stream_chat_messages m JOIN users u ON u.id=m.user_id WHERE stream_id=? ORDER BY created_at DESC LIMIT 100`).all(routeParam(req, 'id')).reverse();
+  res.json({ stream, chat });
+});
+app.post('/api/streams/:id/chat', writeLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const { body } = z.object({ body: z.string().trim().min(1).max(500) }).parse(req.body);
+    const id = uid(); const created = now();
+    db.prepare('INSERT INTO stream_chat_messages (id,stream_id,user_id,body,created_at) VALUES (?,?,?,?,?)').run(id, routeParam(req, 'id'), user.id, cleanText(body, 500), created);
+    res.status(201).json({ id, body: cleanText(body, 500), display_name: user.display_name, avatar_url: user.avatar_url, created_at: created });
+  } catch (error) { fail(res, error); }
+});
+
+// UPLOAD / STUDIO
+const storage = multer.diskStorage({
+  destination: uploadsDir,
+  filename: (_req, file, callback) => callback(null, `${Date.now()}-${uid()}${safeUploadExtension(file)}`)
+});
+const upload = multer({
+  storage,
+  limits: { fileSize: 1024 * 1024 * 1024, files: 2, fields: 20 },
+  fileFilter: (_req, file, callback) => {
+    const videoMimes = ['video/mp4', 'video/webm', 'application/x-mpegURL', 'application/vnd.apple.mpegurl', 'application/octet-stream'];
+    const imageMimes = ['image/jpeg', 'image/png', 'image/webp'];
+    const ok = file.fieldname === 'video' ? videoMimes.includes(file.mimetype) : imageMimes.includes(file.mimetype);
+
+    if (!ok) {
+      callback(new Error('Недопустимый тип файла'));
+      return;
+    }
+
+    callback(null, true);
+  }
+});
+
+function queueQuota(req: Request, res: Response, next: NextFunction) {
+  const user = (req as any).user;
+  const count = Number((db.prepare(`SELECT COUNT(*) c FROM processing_jobs WHERE creator_id=? AND status IN ('queued','processing')`).get(user.id) as any).c || 0);
+  if (count >= 5) return res.status(429).json({ error: 'У вас уже 5 видео в очереди/обработке. Дождитесь хотя бы одного результата.' });
+  next();
+}
+
+app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota, upload.fields([{ name: 'video', maxCount: 1 }, { name: 'thumbnail', maxCount: 1 }]), (req, res) => {
+  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
+  const videoFile = files?.video?.[0];
+  const thumb = files?.thumbnail?.[0];
+  const cleanup = () => {
+    for (const file of [videoFile, thumb]) if (file?.path && existsSync(file.path)) rmSync(file.path, { force: true });
+  };
+  try {
+    const user = (req as any).user;
+    const data = z.object({
+      title: z.string().min(3).max(140),
+      description: z.string().max(10_000).default(''),
+      category: z.string().min(1).max(40),
+      visibility: z.enum(['public', 'unlisted', 'private']).default('public'),
+      videoUrl: z.string().optional(),
+      tags: z.string().max(1000).optional()
+    }).parse(req.body);
+    const category = assertCategory(data.category);
+    if (videoFile && !looksLikeVideo(videoFile.path)) throw new Error('Содержимое видеофайла не совпадает с допустимым контейнером MP4/WebM/HLS. MIME-подмена не пройдёт.');
+    if (thumb && !looksLikeImage(thumb.path)) throw new Error('Обложка не похожа на JPEG/PNG/WebP');
+
+    let remoteUrl = data.videoUrl?.trim() || '';
+    if (remoteUrl) {
+      const parsed = new URL(remoteUrl);
+      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('URL видео должен использовать http(s)');
+    }
+    const sourceUrl = videoFile ? `/uploads/${videoFile.filename}` : remoteUrl;
+    if (!sourceUrl) throw new Error('Добавь видеофайл или URL');
+
+    const id = uid(); const t = now();
+    const local = !!videoFile;
+    let jobId: string | null = null;
+    let transactionOpen = false;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      transactionOpen = true;
+      db.prepare(`INSERT INTO videos (
+        id,creator_id,title,description,video_url,thumbnail_url,category,visibility,status,published_at,created_at,
+        original_video_url,hls_master_url,processing_progress,processing_stage,updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        id, user.id, cleanText(data.title, 140), cleanText(data.description), sourceUrl,
+        thumb ? `/uploads/${thumb.filename}` : `https://picsum.photos/seed/${id}/1280/720`,
+        category, data.visibility, local ? 'processing' : 'published', t, t,
+        sourceUrl, '', local ? 0 : 100, local ? 'queued' : 'source-only', t
+      );
+
+      const tags = parseTags(data.tags, true);
+      setVideoTags(id, tags, 'user');
+
+      if (local) {
+        jobId = uid();
+        db.prepare(`INSERT INTO processing_jobs (id,video_id,creator_id,type,status,stage,progress,priority,attempts,queued_at) VALUES (?,?,?,'transcode','queued','queued',0,0,0,?)`)
+          .run(jobId, id, user.id, t);
+        notify(user.id, 'video_queued', `«${cleanText(data.title, 140)}» принято и поставлено в очередь обработки.`, { targetType: 'video', targetId: id });
+      } else {
+        notify(user.id, 'video_ready', `«${cleanText(data.title, 140)}» опубликовано как внешний источник.`, { targetType: 'video', targetId: id });
+      }
+      db.exec('COMMIT');
+      transactionOpen = false;
+    } catch (error) {
+      if (transactionOpen) db.exec('ROLLBACK');
+      throw error;
+    }
+    res.status(201).json({ id, jobId, status: local ? 'processing' : 'published', source: local ? 'local' : 'remote', bytes: videoFile?.size || null });
+  } catch (error) {
+    cleanup();
+    fail(res, error);
+  }
+});
+
+app.get('/api/studio/videos', requireAuth, (req, res) => {
+  const rows = db.prepare(`${videoSelect}
+    LEFT JOIN processing_jobs pj ON pj.video_id=v.id
+    WHERE v.creator_id=? ORDER BY v.created_at DESC`).all((req as any).user.id) as any[];
+  // Duplicate names from pj are avoided by explicit post lookup to keep video columns stable.
+  const videos = rows.map(video => {
+    const job = db.prepare('SELECT id,status,stage,progress,error,queued_at,started_at,completed_at FROM processing_jobs WHERE video_id=?').get(video.id) as any;
+    const queuePosition = job?.status === 'queued'
+      ? Number((db.prepare(`SELECT COUNT(*) c FROM processing_jobs WHERE status='queued' AND (priority>? OR (priority=? AND queued_at<?))`).get(0, 0, job.queued_at) as any).c || 0) + 1
+      : null;
+    return { ...hydrateVideo(video), job, queuePosition };
+  });
+  res.json({ videos });
+});
+
+app.post('/api/studio/videos/:id/reprocess', uploadLimit, writeLimit, requireAuth, queueQuota, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const video = db.prepare('SELECT * FROM videos WHERE id=? AND creator_id=?').get(routeParam(req, 'id'), user.id) as any;
+    if (!video) return res.status(404).json({ error: 'Видео не найдено' });
+    const source = String(video.original_video_url || video.video_url || '');
+    if (!source.startsWith('/uploads/')) return res.status(400).json({ error: 'Повторная обработка доступна только для локально загруженного исходника' });
+    const sourcePath = resolve(uploadsDir, basename(source));
+    if (!existsSync(sourcePath)) return res.status(409).json({ error: 'Исходный файл больше не найден в uploads' });
+
+    const existing = db.prepare('SELECT * FROM processing_jobs WHERE video_id=?').get(video.id) as any;
+    if (existing && ['queued', 'processing'].includes(existing.status)) return res.status(409).json({ error: 'Видео уже находится в очереди или обрабатывается' });
+
+    const queuedAt = now();
+    let jobId = existing?.id || uid();
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if (existing) {
+        db.prepare(`UPDATE processing_jobs SET status='queued',stage='queued',progress=0,error=NULL,worker_id=NULL,started_at=NULL,completed_at=NULL,queued_at=? WHERE id=?`)
+          .run(queuedAt, existing.id);
+      } else {
+        db.prepare(`INSERT INTO processing_jobs (id,video_id,creator_id,type,status,stage,progress,priority,attempts,queued_at) VALUES (?,?,?,'transcode','queued','queued',0,0,0,?)`)
+          .run(jobId, video.id, user.id, queuedAt);
+      }
+      db.prepare(`UPDATE videos SET original_video_url=?,status='processing',processing_stage='queued',processing_progress=0,processing_error=NULL,updated_at=? WHERE id=?`)
+        .run(source, queuedAt, video.id);
+      notify(user.id, 'video_queued', `«${video.title}» повторно поставлено в очередь обработки.`, { targetType: 'video', targetId: video.id });
+      db.exec('COMMIT');
+    } catch (error) {
+      db.exec('ROLLBACK');
+      throw error;
+    }
+    res.status(202).json({ ok: true, jobId });
+  } catch (error) { fail(res, error); }
+});
+
+app.get('/api/studio/videos/:id/status', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const video = db.prepare('SELECT id,title,status,visibility,video_url,original_video_url,hls_master_url,thumbnail_url,processing_progress,processing_stage,processing_error,created_at FROM videos WHERE id=? AND creator_id=?').get(routeParam(req, 'id'), user.id) as any;
+  if (!video) return res.status(404).json({ error: 'Видео не найдено' });
+  const source = String(video.original_video_url || video.video_url || '');
+  const local = source.startsWith('/uploads/');
+  let stored: null | boolean = null; let fileBytes: null | number = null;
+  if (local) {
+    const filePath = resolve(uploadsDir, basename(source));
+    stored = existsSync(filePath);
+    if (stored) fileBytes = statSync(filePath).size;
+  }
+  const job = db.prepare('SELECT id,status,stage,progress,error,queued_at,started_at,completed_at FROM processing_jobs WHERE video_id=?').get(video.id) as any;
+  const variants = db.prepare('SELECT height,width,bitrate,url FROM video_variants WHERE video_id=? ORDER BY height DESC').all(video.id);
+  const queuePosition = job?.status === 'queued'
+    ? Number((db.prepare(`SELECT COUNT(*) c FROM processing_jobs WHERE status='queued' AND queued_at<?`).get(job.queued_at) as any).c || 0) + 1
+    : null;
+  const ready = video.status === 'published' && (local ? stored === true : true);
+  res.json({ ...video, source: local ? 'local' : 'remote', stored, fileBytes, ready, job, variants, queuePosition });
+});
+
+app.patch('/api/studio/videos/:id', writeLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const existing = db.prepare('SELECT * FROM videos WHERE id=? AND creator_id=?').get(routeParam(req, 'id'), user.id) as any;
+    if (!existing) return res.status(404).json({ error: 'Видео не найдено' });
+    const data = z.object({
+      title: z.string().min(3).max(140),
+      description: z.string().max(10_000).default(''),
+      category: z.string().min(1).max(40),
+      visibility: z.enum(['public', 'unlisted', 'private']),
+      tags: z.array(z.string().min(1).max(40)).max(12)
+    }).parse(req.body);
+    const category = assertCategory(data.category);
+    db.prepare('UPDATE videos SET title=?,description=?,category=?,visibility=?,updated_at=? WHERE id=?')
+      .run(cleanText(data.title, 140), cleanText(data.description), category, data.visibility, now(), routeParam(req, 'id'));
+    setVideoTags(routeParam(req, 'id'), parseTags(data.tags), 'user');
+    res.json({ video: hydrateVideo(db.prepare(videoSelect + ' WHERE v.id=?').get(routeParam(req, 'id'))) });
+  } catch (error) { fail(res, error); }
+});
+
+app.get('/api/studio/analytics', requireAuth, (req, res) => {
+  const id = (req as any).user.id;
+  const totals = db.prepare(`SELECT COUNT(*) videos,COALESCE(SUM(views),0) views,COALESCE(SUM(likes),0) likes,COALESCE(SUM(comments_count),0) comments FROM videos WHERE creator_id=?`).get(id);
+  const watch = db.prepare(`SELECT COALESCE(SUM(vv.watch_seconds),0) watch_seconds,COALESCE(AVG(vv.completion),0) avg_completion FROM video_views vv JOIN videos v ON v.id=vv.video_id WHERE v.creator_id=?`).get(id);
+  const followers = Number((db.prepare('SELECT COUNT(*) c FROM follows WHERE creator_id=?').get(id) as any).c || 0);
+  const queue = db.prepare(`SELECT status,COUNT(*) c FROM processing_jobs WHERE creator_id=? GROUP BY status`).all(id);
+  res.json({ totals: { ...(totals as any), ...(watch as any), followers }, queue });
+});
+
+app.get('/api/studio/videos/:id/analytics', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const video = db.prepare(`
+    SELECT
+      id,title,thumbnail_url,category,status,visibility,duration_seconds,
+      views,likes,dislikes,favorites_count,comments_count,published_at,created_at
+    FROM videos
+    WHERE id=? AND creator_id=?
+  `).get(routeParam(req, 'id'), user.id) as any;
+
+  if (!video) return res.status(404).json({ error: 'Видео не найдено или принадлежит другому автору' });
+
+  const sessions = db.prepare(`
+    SELECT
+      COUNT(*) AS sessions,
+      COUNT(DISTINCT CASE WHEN counted=1 THEN viewer_key END) AS credited_viewers,
+      COALESCE(SUM(watch_seconds),0) AS watch_seconds,
+      COALESCE(AVG(watch_seconds),0) AS avg_watch_seconds,
+      COALESCE(AVG(completion),0) AS avg_completion,
+      COALESCE(MAX(watch_seconds),0) AS max_watch_seconds
+    FROM video_views
+    WHERE video_id=?
+  `).get(video.id) as any;
+
+  const daily = db.prepare(`
+    SELECT
+      substr(COALESCE(counted_at,created_at),1,10) AS day,
+      SUM(CASE WHEN counted=1 THEN 1 ELSE 0 END) AS views,
+      COUNT(DISTINCT CASE WHEN counted=1 THEN viewer_key END) AS viewers,
+      COALESCE(SUM(watch_seconds),0) AS watch_seconds
+    FROM video_views
+    WHERE
+      video_id=?
+      AND datetime(COALESCE(counted_at,created_at)) >= datetime('now','-6 days')
+    GROUP BY day
+    ORDER BY day ASC
+  `).all(video.id);
+
+  res.json({
+    video,
+    summary: {
+      public_views: Number(video.views || 0),
+      credited_viewers: Number(sessions.credited_viewers || 0),
+      sessions: Number(sessions.sessions || 0),
+      watch_seconds: Number(sessions.watch_seconds || 0),
+      avg_watch_seconds: Number(sessions.avg_watch_seconds || 0),
+      avg_completion: Number(sessions.avg_completion || 0),
+      max_watch_seconds: Number(sessions.max_watch_seconds || 0),
+      likes: Number(video.likes || 0),
+      dislikes: Number(video.dislikes || 0),
+      favorites: Number(video.favorites_count || 0),
+      comments: Number(video.comments_count || 0)
+    },
+    daily,
+    viewRule: {
+      countAfterSeconds: thresholdForVideo(Number(video.duration_seconds || 0)),
+      dedupeMinutes: VIEW_DEDUPE_MINUTES,
+      shortVideoRule: `Если ролик короче ${VIEW_COUNT_AFTER_SECONDS} секунд, просмотр считается после 50% длительности.`
+    }
+  });
+});
+
+// BUG REPORTS
+app.post('/api/bug-reports', bugReportLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const data = z.object({
+      title: z.string().min(4).max(120),
+      description: z.string().min(10).max(6000),
+      steps: z.string().max(6000).default(''),
+      expected: z.string().max(3000).default(''),
+      actual: z.string().max(3000).default(''),
+      severity: z.enum(['low', 'normal', 'high', 'critical']).default('normal'),
+      pageUrl: z.string().max(500).default(''),
+      userAgent: z.string().max(500).default('')
+    }).parse(req.body);
+    const id = uid();
+    const createdAt = now();
+    db.prepare(`
+      INSERT INTO bug_reports (
+        id,reporter_id,title,description,steps,expected,actual,severity,page_url,user_agent,status,created_at,updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,'open',?,?)
+    `).run(
+      id,
+      user.id,
+      cleanText(data.title, 120),
+      cleanText(data.description, 6000),
+      cleanText(data.steps, 6000),
+      cleanText(data.expected, 3000),
+      cleanText(data.actual, 3000),
+      data.severity,
+      cleanText(data.pageUrl, 500),
+      cleanText(data.userAgent, 500),
+      createdAt,
+      createdAt
+    );
+    notify(user.id, 'bug_report_created', `Баг-репорт «${cleanText(data.title, 120)}» зарегистрирован.`, { targetType: 'bug_report', targetId: id });
+    res.status(201).json({ id, status: 'open' });
+  } catch (error) { fail(res, error); }
+});
+
+app.get('/api/me/bug-reports', requireAuth, (req, res) => {
+  const user = (req as any).user;
+  const bugs = db.prepare(`
+    SELECT id,title,severity,status,admin_notes,created_at,updated_at
+    FROM bug_reports
+    WHERE reporter_id=?
+    ORDER BY created_at DESC
+    LIMIT 50
+  `).all(user.id);
+  res.json({ bugs });
+});
+
+// REPORTS / MODERATION
+app.post('/api/reports', writeLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const data = z.object({ targetType: z.enum(['video', 'comment', 'user']), targetId: z.string().min(1), reason: z.string().min(3).max(1000) }).parse(req.body);
+    const duplicate = db.prepare(`SELECT 1 FROM reports WHERE reporter_id=? AND target_type=? AND target_id=? AND status='open'`).get(user.id, data.targetType, data.targetId);
+    if (duplicate) return res.status(409).json({ error: 'На этот объект у вас уже есть открытая жалоба' });
+    const id = uid();
+    db.prepare('INSERT INTO reports (id,reporter_id,target_type,target_id,reason,created_at) VALUES (?,?,?,?,?,?)').run(id, user.id, data.targetType, data.targetId, cleanText(data.reason, 1000), now());
+    res.status(201).json({ id });
+  } catch (error) { fail(res, error); }
+});
+app.get('/api/mod/reports', ...requireRole('moderator', 'admin'), (_req, res) => {
+  const reports = db.prepare(`SELECT r.*,u.display_name reporter_name FROM reports r JOIN users u ON u.id=r.reporter_id ORDER BY CASE r.status WHEN 'open' THEN 0 ELSE 1 END,r.created_at DESC`).all();
+  res.json({ reports });
+});
+app.patch('/api/mod/reports/:id', ...requireRole('moderator', 'admin'), (req, res) => {
+  try {
+    const actor = (req as any).user;
+    const data = z.object({ status: z.enum(['resolved', 'dismissed']), notes: z.string().max(2000).default(''), hideTarget: z.boolean().default(false) }).parse(req.body);
+    const report = db.prepare('SELECT * FROM reports WHERE id=?').get(routeParam(req, 'id')) as any;
+    if (!report) return res.status(404).json({ error: 'Жалоба не найдена' });
+    if (data.hideTarget) {
+      if (report.target_type === 'comment') db.prepare('UPDATE comments SET hidden=1 WHERE id=?').run(report.target_id);
+      if (report.target_type === 'video') db.prepare("UPDATE videos SET visibility='restricted' WHERE id=?").run(report.target_id);
+    }
+    db.prepare('UPDATE reports SET status=?,notes=?,moderator_id=?,resolved_at=? WHERE id=?').run(data.status, cleanText(data.notes, 2000), actor.id, now(), routeParam(req, 'id'));
+    audit(actor.id, `moderation.report.${data.status}`, report.target_type, report.target_id, { reportId: routeParam(req, 'id'), hideTarget: data.hideTarget });
+    res.json({ ok: true });
+  } catch (error) { fail(res, error); }
+});
+
+// ADMIN
+app.get('/api/admin/dashboard', ...requireRole('admin'), (_req, res) => {
+  const scalar = (sql: string) => Number((db.prepare(sql).get() as any).c || 0);
+  res.json({
+    users: scalar('SELECT COUNT(*) c FROM users'),
+    videos: scalar('SELECT COUNT(*) c FROM videos'),
+    views: scalar('SELECT COALESCE(SUM(views),0) c FROM videos'),
+    reports: scalar("SELECT COUNT(*) c FROM reports WHERE status='open'"),
+    live: scalar("SELECT COUNT(*) c FROM streams WHERE status='live'"),
+    queued: scalar("SELECT COUNT(*) c FROM processing_jobs WHERE status='queued'"),
+    processing: scalar("SELECT COUNT(*) c FROM processing_jobs WHERE status='processing'"),
+    failed: scalar("SELECT COUNT(*) c FROM processing_jobs WHERE status='failed'"),
+    bugs: scalar("SELECT COUNT(*) c FROM bug_reports WHERE status IN ('open','triaged','in_progress')")
+  });
+});
+app.get('/api/admin/users', ...requireRole('admin'), (_req, res) => res.json({ users: db.prepare(`SELECT id,email,username,display_name,avatar_url,role,suspended_until,banned_at,created_at FROM users ORDER BY created_at DESC`).all() }));
+app.patch('/api/admin/users/:id/role', ...requireRole('admin'), (req, res) => {
+  try {
+    const actor = (req as any).user;
+    const { role } = z.object({ role: z.enum(['user', 'moderator', 'admin']) }).parse(req.body);
+    if (actor.id === routeParam(req, 'id') && role !== 'admin') return res.status(400).json({ error: 'Нельзя снять admin с самого себя через UI' });
+    db.prepare('UPDATE users SET role=? WHERE id=?').run(role, routeParam(req, 'id'));
+    audit(actor.id, 'admin.role.change', 'user', routeParam(req, 'id'), { role });
+    res.json({ ok: true });
+  } catch (error) { fail(res, error); }
+});
+app.patch('/api/admin/users/:id/ban', ...requireRole('admin'), (req, res) => {
+  const actor = (req as any).user;
+  if (actor.id === routeParam(req, 'id')) return res.status(400).json({ error: 'Самобан — эффектно, но запрещено' });
+  const row = db.prepare('SELECT banned_at FROM users WHERE id=?').get(routeParam(req, 'id')) as any;
+  const banned = !row?.banned_at;
+  db.prepare('UPDATE users SET banned_at=? WHERE id=?').run(banned ? now() : null, routeParam(req, 'id'));
+  audit(actor.id, banned ? 'admin.ban' : 'admin.unban', 'user', routeParam(req, 'id'));
+  res.json({ banned });
+});
+app.get('/api/admin/audit', ...requireRole('admin'), (_req, res) => res.json({ logs: db.prepare(`SELECT a.*,u.display_name actor_name FROM audit_logs a JOIN users u ON u.id=a.actor_id ORDER BY a.created_at DESC LIMIT 200`).all() }));
+app.get('/api/admin/bugs', ...requireRole('admin'), (_req, res) => {
+  const bugs = db.prepare(`
+    SELECT b.*,u.display_name reporter_name,u.username reporter_username
+    FROM bug_reports b
+    JOIN users u ON u.id=b.reporter_id
+    ORDER BY
+      CASE b.status WHEN 'open' THEN 0 WHEN 'triaged' THEN 1 WHEN 'in_progress' THEN 2 ELSE 3 END,
+      CASE b.severity WHEN 'critical' THEN 0 WHEN 'high' THEN 1 WHEN 'normal' THEN 2 ELSE 3 END,
+      b.created_at DESC
+    LIMIT 200
+  `).all();
+  res.json({ bugs });
+});
+app.patch('/api/admin/bugs/:id', ...requireRole('admin'), (req, res) => {
+  try {
+    const actor = (req as any).user;
+    const data = z.object({
+      status: z.enum(['open', 'triaged', 'in_progress', 'resolved', 'closed']),
+      notes: z.string().max(4000).default('')
+    }).parse(req.body);
+    const bug = db.prepare('SELECT * FROM bug_reports WHERE id=?').get(routeParam(req, 'id')) as any;
+    if (!bug) return res.status(404).json({ error: 'Баг-репорт не найден' });
+    db.prepare('UPDATE bug_reports SET status=?,admin_notes=?,updated_at=? WHERE id=?')
+      .run(data.status, cleanText(data.notes, 4000), now(), bug.id);
+    audit(actor.id, 'admin.bug.update', 'bug_report', bug.id, { status: data.status });
+    if (bug.reporter_id) notify(bug.reporter_id, 'bug_report_updated', `Статус баг-репорта «${bug.title}» изменён на ${data.status}.`, { targetType: 'bug_report', targetId: bug.id });
+    res.json({ ok: true });
+  } catch (error) { fail(res, error); }
+});
+app.get('/api/admin/processing', ...requireRole('admin'), (_req, res) => {
+  const jobs = db.prepare(`SELECT pj.*,v.title,u.display_name creator_name FROM processing_jobs pj JOIN videos v ON v.id=pj.video_id JOIN users u ON u.id=pj.creator_id ORDER BY CASE pj.status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END,pj.queued_at DESC LIMIT 200`).all();
+  res.json({ jobs });
+});
+app.post('/api/admin/processing/:id/retry', ...requireRole('admin'), (req, res) => {
+  const actor = (req as any).user;
+  const job = db.prepare('SELECT * FROM processing_jobs WHERE id=?').get(routeParam(req, 'id')) as any;
+  if (!job) return res.status(404).json({ error: 'Задание не найдено' });
+  db.prepare(`UPDATE processing_jobs SET status='queued',stage='queued',progress=0,error=NULL,worker_id=NULL,started_at=NULL,completed_at=NULL,queued_at=? WHERE id=?`).run(now(), job.id);
+  db.prepare(`UPDATE videos SET status='processing',processing_stage='queued',processing_progress=0,processing_error=NULL,updated_at=? WHERE id=?`).run(now(), job.video_id);
+  audit(actor.id, 'admin.processing.retry', 'video', job.video_id, { jobId: job.id });
+  res.json({ ok: true });
+});
+
+app.get('/api/admin/categories', ...requireRole('admin'), (_req, res) => res.json({ categories: db.prepare('SELECT * FROM categories ORDER BY sort_order,name').all() }));
+app.post('/api/admin/categories', ...requireRole('admin'), (req, res) => {
+  try {
+    const actor = (req as any).user;
+    const data = z.object({ name: z.string().min(2).max(40), description: z.string().max(300).default('') }).parse(req.body);
+    const name = cleanText(data.name, 40); const id = uid();
+    const order = Number((db.prepare('SELECT COALESCE(MAX(sort_order),0)+1 n FROM categories').get() as any).n || 0);
+    db.prepare('INSERT INTO categories (id,slug,name,description,active,sort_order,created_at) VALUES (?,?,?,?,1,?,?)').run(id, slugify(name), name, cleanText(data.description, 300), order, now());
+    audit(actor.id, 'admin.category.create', 'category', id, { name });
+    res.status(201).json({ category: db.prepare('SELECT * FROM categories WHERE id=?').get(id) });
+  } catch (error) { fail(res, error); }
+});
+app.patch('/api/admin/categories/:id', ...requireRole('admin'), (req, res) => {
+  try {
+    const actor = (req as any).user;
+    const data = z.object({ name: z.string().min(2).max(40), description: z.string().max(300).default(''), active: z.boolean() }).parse(req.body);
+    const old = db.prepare('SELECT * FROM categories WHERE id=?').get(routeParam(req, 'id')) as any;
+    if (!old) return res.status(404).json({ error: 'Категория не найдена' });
+    const name = cleanText(data.name, 40);
+    db.prepare('UPDATE categories SET name=?,slug=?,description=?,active=? WHERE id=?').run(name, slugify(name), cleanText(data.description, 300), data.active ? 1 : 0, routeParam(req, 'id'));
+    if (old.name !== name) db.prepare('UPDATE videos SET category=? WHERE category=?').run(name, old.name);
+    audit(actor.id, 'admin.category.update', 'category', routeParam(req, 'id'), { oldName: old.name, name, active: data.active });
+    res.json({ ok: true });
+  } catch (error) { fail(res, error); }
+});
+
+// SQUADS
+app.get('/api/squads', (_req, res) => res.json({ squads: db.prepare(`SELECT s.*,u.display_name owner_name,(SELECT COUNT(*) FROM squad_members WHERE squad_id=s.id) members FROM squads s JOIN users u ON u.id=s.owner_id ORDER BY s.created_at DESC`).all() }));
+
+// SPA production
+const dist = resolve('./dist');
+if (existsSync(dist)) {
+  app.use(express.static(dist));
+  app.get(/.*/, (_req, res) => res.sendFile(resolve(dist, 'index.html')));
+}
+
+app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  console.error(err);
+  if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Файл слишком большой. Лимит — 1 ГБ.' });
+  res.status(500).json({ error: err?.message || 'Внутренняя ошибка сервера' });
+});
+
+app.listen(port, '127.0.0.1', () => {
+  const workers = startTranscodeWorkers();
+  console.log(`NekoStream API: http://127.0.0.1:${port}`);
+  console.log(`Transcode workers: ${workers} (FFmpeg: ${process.env.FFMPEG_PATH || 'ffmpeg'})`);
+});

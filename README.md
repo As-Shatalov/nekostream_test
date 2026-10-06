@@ -1,0 +1,412 @@
+# NekoStream v3
+
+Локальный MVP видеохостинга: React/Vite + Express + встроенный `node:sqlite` + HLS/FFmpeg.
+
+## Что добавлено в v3
+
+- Multi-quality HLS для локальных загрузок: 360p / 480p / 720p / 1080p (не выше исходника).
+- `Auto` + ручной выбор качества в плеере через `hls.js`.
+- FFmpeg processing queue с прогрессом, стадиями и восстановлением после перезапуска.
+- Fair queue между авторами: при нескольких ожидающих пользователях очередь старается не запускать подряд задания одного автора и учитывает уже работающие задания этого автора.
+- `TRANSCODE_WORKERS=1..4` для числа параллельных локальных worker'ов.
+- User Center `/me`: уведомления, плейлисты, избранное, Watch Later, история, подписки, профиль; раздел сообщений подготовлен архитектурно, UI пока помечен как будущий.
+- Плейлисты и добавление видео в плейлист со страницы просмотра.
+- Теги: до 12 на видео, поиск по тегам, дефолтный тег, редактирование после загрузки.
+- Категории вынесены в таблицу; admin может добавлять/включать/отключать категории.
+- Creator Studio позволяет менять название, описание, категорию, видимость и теги без повторной загрузки.
+- Notification events: новый подписчик, комментарий, очередь/готовность/ошибка обработки, новое видео у подписки.
+- Усилена защита: Origin guard, SameSite=Strict session cookie, production JWT check, CSP/Helmet, лимиты запросов, лимит очереди на пользователя, проверка magic bytes контейнера/обложки, серверная RBAC, audit log, duplicate-report protection.
+
+## Требования
+
+- Node.js 22+
+- npm
+- FFmpeg + FFprobe для нескольких разрешений
+
+Проверка:
+
+```powershell
+node --version
+ffmpeg -version
+ffprobe -version
+```
+
+Если FFmpeg не установлен, NekoStream **не теряет загрузку**: видео публикуется в исходном качестве и Studio показывает предупреждение. После установки FFmpeg admin может повторно поставить job в очередь.
+
+### Windows: FFmpeg
+
+Если у тебя доступен `winget`, обычно подходит:
+
+```powershell
+winget install --id Gyan.FFmpeg -e
+```
+
+После установки закрой и заново открой PowerShell и проверь:
+
+```powershell
+ffmpeg -version
+ffprobe -version
+```
+
+Если executable не находится через PATH, пропиши абсолютные пути в `.env`:
+
+```env
+FFMPEG_PATH=C:\ffmpeg\bin\ffmpeg.exe
+FFPROBE_PATH=C:\ffmpeg\bin\ffprobe.exe
+```
+
+## Первый запуск
+
+```powershell
+cd G:\Site\nekostream
+npm install
+Copy-Item .env.example .env
+npm run dev
+```
+
+Открыть:
+
+```text
+http://127.0.0.1:5173
+```
+
+API:
+
+```text
+http://127.0.0.1:4000/api/health
+```
+
+Vite намеренно запускается с `--host 0.0.0.0`, потому что на некоторых Windows-конфигурациях привязка `localhost` давала `ERR_CONNECTION_REFUSED`.
+
+## Обновление с v2
+
+Базу удалять не надо. v3 делает только additive migrations и сохраняет старые данные.
+
+Перед обновлением всё равно сделай backup:
+
+```powershell
+Copy-Item .\data .\data_backup -Recurse
+```
+
+Затем замени исходники v3 и запусти:
+
+```powershell
+npm install
+npm run dev
+```
+
+Старые локальные видео не запускают тяжёлую обработку автоматически. В Creator Studio у них появляется кнопка **«Создать качества»** — она вручную ставит старый исходник в новую fair queue. Новые локальные загрузки попадают туда сразу.
+
+## Как работает обработка
+
+```text
+Browser upload
+     ↓
+/data/uploads/original.mp4
+     ↓
+processing_jobs: queued
+     ↓
+Fair scheduler
+     ↓
+FFprobe
+     ↓
+360p → 480p → 720p → 1080p
+(только ≤ высоты исходника)
+     ↓
+/data/transcoded/<videoId>/...
+     ↓
+master.m3u8
+     ↓
+status = published
+     ↓
+Hls.js: Auto / 1080p / 720p / 480p / 360p
+```
+
+При `TRANSCODE_WORKERS=1` одновременно кодируется одно видео. Это разумный старт для обычного домашнего ПК.
+
+Если CPU позволяет:
+
+```env
+TRANSCODE_WORKERS=2
+```
+
+Не ставь `4` просто потому что число красивое: четыре параллельных x264 могут превратить компьютер в обогреватель.
+
+## Fair queue
+
+Очередь учитывает:
+
+1. сколько заданий автора уже обрабатывается;
+2. автора предыдущего задания worker'а;
+3. priority;
+4. время постановки в очередь.
+
+Поэтому если Alice загрузила 10 роликов, а Bob — 1, Bob не обязан ждать все десять роликов Alice.
+
+Creator Studio показывает:
+
+- позицию в очереди;
+- стадию (`probe`, `360p`, `480p`, `720p`, `1080p`, `packaging`);
+- процент;
+- ошибку;
+- source-only fallback.
+
+Admin видит общую processing queue и может retry failed job.
+
+## Теги и категории
+
+По умолчанию новый upload получает значение из:
+
+```env
+DEFAULT_VIDEO_TAG=NekoStream
+```
+
+Это только стартовое значение UI — автор может удалить его, заменить или добавить свои теги.
+
+До 12 тегов на видео. Теги участвуют в поиске.
+
+Категории хранятся в `categories`, а не зашиты только во frontend. Admin может добавлять и отключать категории. В Creator Studio можно менять категорию уже опубликованного ролика.
+
+## User Center
+
+Открыть:
+
+```text
+/me
+```
+
+Разделы:
+
+- Обзор
+- Уведомления
+- Плейлисты
+- Избранное
+- Смотреть позже
+- История
+- Подписки
+- Сообщения (schema уже есть, UI/антиспам включим позже)
+- Профиль и настройки
+- переход в Creator Studio
+
+## Права администратора
+
+Сначала зарегистрируй обычный аккаунт, затем:
+
+```powershell
+npm run make-admin -- your@email.com
+```
+
+Перелогинься.
+
+Admin:
+
+```text
+/admin
+```
+
+Moderator:
+
+```text
+/moderation
+```
+
+## Security notes
+
+### Уже есть
+
+- `httpOnly` signed JWT session cookie;
+- `SameSite=Strict`;
+- server-side role checks;
+- Origin allowlist для mutation-запросов;
+- Helmet + CSP;
+- login/write/upload rate limits;
+- bcrypt cost 12;
+- file-size limits;
+- MIME allowlist + basic magic-byte validation;
+- FFprobe как дополнительная реальная проверка медиа перед transcoding;
+- случайные серверные имена файлов и безопасное серверное расширение вместо слепого доверия имени пользователя;
+- приватные исходники, обложки и HLS-файлы проходят серверную проверку доступа; прямой URL не обходит `private/restricted`;
+- создание video + tags + processing job выполняется транзакционно: ошибка не оставляет битую запись, указывающую на уже удалённый файл;
+- `spawn()` без shell для FFmpeg: пользовательские строки не исполняются как shell command;
+- максимум 5 queued/processing uploads на пользователя;
+- duplicate-report protection;
+- audit logs для admin/moderator действий;
+- private/unlisted/public visibility;
+- processing-видео не попадает в публичную выдачу.
+
+### Перед настоящим публичным production
+
+Нужно заменить локальную архитектуру:
+
+- SQLite → PostgreSQL;
+- `/data/uploads` → S3/R2/MinIO;
+- локальные worker loops → Redis/BullMQ/NATS/RabbitMQ или другая durable queue;
+- FFmpeg → отдельные worker machines/containers;
+- HLS files → object storage + CDN;
+- добавить email verification, password reset, 2FA/passkeys;
+- malware scan и более глубокую file validation;
+- quotas по аккаунту/IP;
+- abuse detection;
+- signed upload URLs;
+- backup/restore;
+- observability + metrics + alerts;
+- moderation appeal flow;
+- отдельные secrets/keys для production.
+
+## Следующие модули
+
+Уже логично ложатся на текущую архитектуру:
+
+- chapters;
+- subtitles / WebVTT;
+- Bilibili-like danmaku с пользовательским toggle и creator moderation;
+- series/collections с подпиской на обновления;
+- scheduled publish / premiere;
+- community posts / dynamic feed;
+- live chat replay;
+- end screens / cards;
+- channel-level upload defaults;
+- notification preferences;
+- личные сообщения с block/report/spam controls;
+- clip creation;
+- moderation keyword filters;
+- multiple audio tracks / dubbing.
+
+---
+
+## v4 — crash-safe transcoder, bug reports and new logo
+
+### Исправление падения transcoder
+
+FFmpeg иногда может отдать неполную/нечисловую строку прогресса (`N/A`, пустое значение и т.п.).
+В v3 такое значение превращалось в `NaN`, а `node:sqlite` записывал его как `NULL`, после чего `processing_jobs.progress NOT NULL` ронял API.
+
+В v4:
+
+- progress принимается только если `Number.isFinite(...)`;
+- неверное значение заменяется последним валидным progress из БД;
+- ошибки обновления telemetry логируются, но не убивают процесс API;
+- ошибка при взятии следующей задачи не завершает worker loop;
+- незавершённые `processing` jobs после перезапуска API снова ставятся в очередь.
+
+Если API уже упал на старой версии, просто перезапустите `npm run dev` после обновления. Worker подхватит незавершённое задание заново.
+
+### Bug Report
+
+Авторизованный пользователь может открыть:
+
+```text
+/bug-report
+```
+
+или нажать иконку жука в верхней панели.
+
+Форма хранит:
+
+- заголовок;
+- описание;
+- шаги воспроизведения;
+- ожидаемое/фактическое поведение;
+- важность;
+- страницу, где замечена ошибка;
+- User-Agent браузера.
+
+Не отправляйте пароли, JWT, API keys, cookies и другие секреты в баг-репорте.
+
+Пользователь видит историю своих тикетов. Admin видит очередь багов в `/admin`, меняет статус и может оставить комментарий.
+
+### Логотип
+
+Новый NekoStream cat-N находится в:
+
+```text
+public/nekostream-logo.png
+public/favicon.png
+```
+
+Источник в runtime не нужен — в проект добавлены оптимизированные прозрачные PNG.
+
+## V5: устойчивый HLS transcoder
+
+Проверить FFmpeg до загрузки большого ролика:
+
+```powershell
+npm run ffmpeg:doctor
+```
+
+Настройки транскодера в `.env`:
+
+```env
+TRANSCODE_WORKERS=1
+MAX_TRANSCODE_HEIGHT=1080
+HLS_SEGMENT_SECONDS=4
+X264_PRESET=veryfast
+FFMPEG_PATH=ffmpeg
+FFPROBE_PATH=ffprobe
+```
+
+`MAX_TRANSCODE_HEIGHT=1080` специально выбран консервативно для локального ПК. 1440p/2160p профили уже описаны, но включать их стоит только если CPU/диск действительно тянут обработку.
+
+V5 исправляет ошибку `width not divisible by 2`: для landscape используется `scale=-2:<quality>`, а для portrait — `scale=<quality>:-2`. Это сохраняет соотношение сторон и заставляет FFmpeg выбирать чётный размер второй оси.
+
+
+## V6: honest view counting + per-video analytics
+
+NekoStream no longer treats a page open or a seek as a public view.
+
+Defaults:
+
+```env
+VIEW_COUNT_AFTER_SECONDS=10
+VIEW_DEDUPE_MINUTES=60
+```
+
+Rules:
+
+- the browser accumulates active playback time instead of sending the current playhead as watch time;
+- seeks do not add skipped seconds;
+- playback rate is compensated, so 10 media seconds at 2× do not instantly become 10 real watch seconds;
+- a normal video becomes a public view after 10 seconds of active playback;
+- if the entire video is shorter than the threshold, more than roughly 50% must be watched;
+- the same authenticated user (or hashed anonymous viewer key) does not increment the public counter again for the same video inside the dedupe window;
+- watch history still stores the current playhead separately from watch time.
+
+This follows the useful shape of PeerTube's public implementation: its default config uses a 10-second `count_view_after`, short videos use a >50% rule, and view accounting is session/viewer aware instead of counting a page load.
+
+Owners see **Статистика видео** instead of **Подписаться** on their own video.
+Per-video analytics:
+
+```text
+/studio/videos/:id/analytics
+```
+
+shows credited views, unique credited viewers, total/average watch time, average completion, engagement and a seven-day table.
+
+## Development origin policy (v6.1)
+
+NekoStream keeps origin checks enabled for write requests, but local development no longer requires manually listing every LAN IP.
+
+Preferred configuration:
+
+```env
+APP_ORIGINS=http://127.0.0.1:5173,http://localhost:5173
+DEV_ALLOW_LAN_ORIGINS=true
+```
+
+With `NODE_ENV` not equal to `production`, the API also accepts HTTP origins from private IPv4 ranges:
+
+- `10.0.0.0/8`
+- `172.16.0.0/12`
+- `192.168.0.0/16`
+- localhost / `127.0.0.1` / `::1`
+
+So opening the dev UI as `http://192.168.0.10:5173` works without editing `.env` every time the LAN address changes.
+
+In production this automatic LAN allowance is disabled. Add every real HTTPS application/tunnel origin explicitly to `APP_ORIGINS`, for example:
+
+```env
+NODE_ENV=production
+APP_ORIGINS=https://test.example.com,https://nekostream.example.com
+```
+
+`ALLOWED_ORIGINS` is still accepted as a backwards-compatible alias for older `.env` files, but `APP_ORIGINS` is preferred.
