@@ -6,6 +6,7 @@ import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { appendFile, rename, writeFile } from 'node:fs/promises';
 import { basename, extname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -18,9 +19,11 @@ const port = Number(process.env.PORT || 4000);
 const uploadsDir = resolve('./data/uploads');
 const mediaDir = resolve('./data/transcoded');
 const bugMediaDir = resolve('./data/bug-reports');
+const uploadSessionsDir = resolve('./data/upload-sessions');
 mkdirSync(uploadsDir, { recursive: true });
 mkdirSync(mediaDir, { recursive: true });
 mkdirSync(bugMediaDir, { recursive: true });
+mkdirSync(uploadSessionsDir, { recursive: true });
 
 const APP_VERSION = (() => {
   try {
@@ -33,6 +36,9 @@ const APP_VERSION = (() => {
 const VIEW_COUNT_AFTER_SECONDS = Math.max(1, Math.min(120, Number(process.env.VIEW_COUNT_AFTER_SECONDS || 10) || 10));
 const VIEW_DEDUPE_MINUTES = Math.max(1, Math.min(24 * 60, Number(process.env.VIEW_DEDUPE_MINUTES || 60) || 60));
 const VIEW_KEY_SECRET = process.env.VIEW_KEY_SECRET || process.env.JWT_SECRET || 'nekostream-dev-view-key';
+const MAX_VIDEO_UPLOAD_BYTES = Math.max(64 * 1024 * 1024, Number(process.env.MAX_VIDEO_UPLOAD_BYTES || 1024 * 1024 * 1024) || 1024 * 1024 * 1024);
+const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
+const UPLOAD_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
 function buildViewerKey(req: Request, user: any) {
   const identity = user
@@ -183,6 +189,7 @@ app.use('/bug-media', async (req, res, next) => {
 const authLimit = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false });
 const writeLimit = rateLimit({ windowMs: 60_000, limit: 45, standardHeaders: 'draft-8', legacyHeaders: false });
 const uploadLimit = rateLimit({ windowMs: 60 * 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
+const uploadChunkLimit = rateLimit({ windowMs: 15 * 60_000, limit: 600, standardHeaders: 'draft-8', legacyHeaders: false });
 const bugReportLimit = rateLimit({ windowMs: 60 * 60_000, limit: 5, standardHeaders: 'draft-8', legacyHeaders: false });
 
 function originGuard(req: Request, res: Response, next: NextFunction) {
@@ -853,7 +860,7 @@ const storage = multer.diskStorage({
 });
 const upload = multer({
   storage,
-  limits: { fileSize: 1024 * 1024 * 1024, files: 2, fields: 20 },
+  limits: { fileSize: MAX_VIDEO_UPLOAD_BYTES, files: 2, fields: 20 },
   fileFilter: (_req, file, callback) => {
     const videoMimes = ['video/mp4', 'video/webm', 'application/x-mpegURL', 'application/vnd.apple.mpegurl', 'application/octet-stream'];
     const imageMimes = ['image/jpeg', 'image/png', 'image/webp'];
@@ -890,6 +897,307 @@ function queueQuota(req: Request, res: Response, next: NextFunction) {
   if (count >= 5) return res.status(429).json({ error: 'У вас уже 5 видео в очереди/обработке. Дождитесь хотя бы одного результата.' });
   next();
 }
+
+const uploadThumbnail = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 15 * 1024 * 1024, files: 1, fields: 5 },
+  fileFilter: (_req, file, callback) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      callback(new Error('Обложка должна быть JPEG, PNG или WebP'));
+      return;
+    }
+    callback(null, true);
+  }
+});
+
+function safeVideoExtensionFromMetadata(fileName: string, mimeType: string) {
+  const original = extname(fileName).toLowerCase();
+  if (mimeType === 'video/mp4') return '.mp4';
+  if (mimeType === 'video/webm') return '.webm';
+  if (['application/x-mpegURL', 'application/vnd.apple.mpegurl'].includes(mimeType)) return '.m3u8';
+  if (mimeType === 'application/octet-stream' && ['.mp4', '.webm', '.m3u8'].includes(original)) return original;
+  throw new Error('Допустимы MP4, WebM или HLS');
+}
+
+function uploadSessionRow(id: string, userId: string) {
+  const row = db.prepare('SELECT * FROM upload_sessions WHERE id=? AND user_id=?').get(id, userId) as any;
+  if (!row) return null;
+
+  if (['uploading', 'assembling'].includes(row.status)) {
+    const tempPath = resolve(uploadSessionsDir, basename(row.temp_name));
+    const actualSize = existsSync(tempPath) ? statSync(tempPath).size : 0;
+    if (actualSize !== Number(row.received_bytes || 0)) {
+      db.prepare('UPDATE upload_sessions SET received_bytes=?,updated_at=? WHERE id=?').run(actualSize, now(), row.id);
+      row.received_bytes = actualSize;
+    }
+  }
+
+  return row;
+}
+
+function publicUploadSession(row: any) {
+  return {
+    id: row.id,
+    fileName: row.file_name,
+    fileSize: Number(row.file_size || 0),
+    mimeType: row.mime_type,
+    receivedBytes: Number(row.received_bytes || 0),
+    status: row.status,
+    videoId: row.video_id || null,
+    error: row.error || null,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at
+  };
+}
+
+function uploadSessionOwner(req: Request, res: Response, next: NextFunction) {
+  const user = (req as any).user;
+  const row = uploadSessionRow(routeParam(req, 'id'), user.id);
+  if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
+  (req as any).uploadSession = row;
+  next();
+}
+
+function cleanupStaleUploadSessions() {
+  const cutoff = new Date(Date.now() - UPLOAD_SESSION_TTL_MS).toISOString();
+  const rows = db.prepare(`SELECT * FROM upload_sessions WHERE updated_at < ?`).all(cutoff) as any[];
+
+  for (const row of rows) {
+    if (row.status !== 'completed') {
+      for (const name of [row.temp_name, row.thumbnail_temp_name]) {
+        if (!name) continue;
+        const path = resolve(uploadSessionsDir, basename(name));
+        if (existsSync(path)) rmSync(path, { force: true });
+      }
+    }
+    db.prepare('DELETE FROM upload_sessions WHERE id=?').run(row.id);
+  }
+}
+
+cleanupStaleUploadSessions();
+const uploadCleanupTimer = setInterval(cleanupStaleUploadSessions, 60 * 60 * 1000);
+uploadCleanupTimer.unref();
+
+app.post('/api/studio/upload-sessions', uploadLimit, writeLimit, requireAuth, (req, res) => {
+  try {
+    const user = (req as any).user;
+    const active = Number((db.prepare(`SELECT COUNT(*) c FROM upload_sessions WHERE user_id=? AND status IN ('uploading','assembling')`).get(user.id) as any).c || 0);
+    if (active >= 3) return res.status(429).json({ error: 'У вас уже 3 незавершённые загрузки. Завершите или отмените одну из них.' });
+
+    const data = z.object({
+      fileName: z.string().min(1).max(255),
+      fileSize: z.number().int().positive().max(MAX_VIDEO_UPLOAD_BYTES),
+      mimeType: z.string().min(1).max(120),
+      title: z.string().min(3).max(140),
+      description: z.string().max(10_000).default(''),
+      category: z.string().min(1).max(40),
+      visibility: z.enum(['public', 'unlisted', 'private']).default('public'),
+      tags: z.array(z.string().max(40)).max(12).default([])
+    }).parse(req.body);
+
+    safeVideoExtensionFromMetadata(data.fileName, data.mimeType);
+    const category = assertCategory(data.category);
+    const id = uid();
+    const tempName = `${id}.part`;
+    const stamp = now();
+    writeFile(resolve(uploadSessionsDir, tempName), Buffer.alloc(0), { flag: 'wx' })
+      .then(() => {
+        db.prepare(`INSERT INTO upload_sessions (
+          id,user_id,file_name,file_size,mime_type,temp_name,thumbnail_temp_name,received_bytes,
+          title,description,category,visibility,tags,status,created_at,updated_at
+        ) VALUES (?,?,?,?,?,?,?,0,?,?,?,?,?,'uploading',?,?)`).run(
+          id, user.id, cleanText(data.fileName, 255), data.fileSize, data.mimeType, tempName, '',
+          cleanText(data.title, 140), cleanText(data.description), category, data.visibility,
+          JSON.stringify(parseTags(data.tags)), stamp, stamp
+        );
+        const row = uploadSessionRow(id, user.id);
+        res.status(201).json(publicUploadSession(row));
+      })
+      .catch(error => fail(res, error));
+  } catch (error) {
+    fail(res, error);
+  }
+});
+
+app.get('/api/studio/upload-sessions/:id', requireAuth, uploadSessionOwner, (req, res) => {
+  res.json(publicUploadSession((req as any).uploadSession));
+});
+
+app.patch('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSessionOwner, (req, res) => {
+  try {
+    const row = (req as any).uploadSession;
+    if (row.status !== 'uploading') return res.status(409).json({ error: 'Метаданные можно менять только пока файл загружается' });
+    const data = z.object({
+      title: z.string().min(3).max(140),
+      description: z.string().max(10_000).default(''),
+      category: z.string().min(1).max(40),
+      visibility: z.enum(['public', 'unlisted', 'private']),
+      tags: z.array(z.string().max(40)).max(12).default([])
+    }).parse(req.body);
+    const category = assertCategory(data.category);
+    db.prepare(`UPDATE upload_sessions SET title=?,description=?,category=?,visibility=?,tags=?,updated_at=? WHERE id=?`)
+      .run(cleanText(data.title, 140), cleanText(data.description), category, data.visibility, JSON.stringify(parseTags(data.tags)), now(), row.id);
+    res.json(publicUploadSession(uploadSessionRow(row.id, row.user_id)));
+  } catch (error) {
+    fail(res, error);
+  }
+});
+
+app.post('/api/studio/upload-sessions/:id/thumbnail', writeLimit, requireAuth, uploadSessionOwner, uploadThumbnail.single('thumbnail'), async (req, res) => {
+  try {
+    const row = (req as any).uploadSession;
+    if (row.status !== 'uploading') return res.status(409).json({ error: 'Обложку можно менять только пока файл загружается' });
+    const file = req.file;
+    if (!file) return res.status(400).json({ error: 'Файл обложки не передан' });
+
+    const extension = file.mimetype === 'image/png' ? '.png' : file.mimetype === 'image/webp' ? '.webp' : '.jpg';
+    const name = `${row.id}-thumb-${uid()}${extension}`;
+    const path = resolve(uploadSessionsDir, name);
+    await writeFile(path, file.buffer);
+    if (!looksLikeImage(path)) {
+      rmSync(path, { force: true });
+      return res.status(400).json({ error: 'Обложка не похожа на JPEG, PNG или WebP' });
+    }
+
+    if (row.thumbnail_temp_name) {
+      const oldPath = resolve(uploadSessionsDir, basename(row.thumbnail_temp_name));
+      if (existsSync(oldPath)) rmSync(oldPath, { force: true });
+    }
+    db.prepare('UPDATE upload_sessions SET thumbnail_temp_name=?,updated_at=? WHERE id=?').run(name, now(), row.id);
+    res.json({ ok: true });
+  } catch (error) {
+    fail(res, error);
+  }
+});
+
+app.put(
+  '/api/studio/upload-sessions/:id/chunk',
+  uploadChunkLimit,
+  requireAuth,
+  uploadSessionOwner,
+  express.raw({ type: 'application/octet-stream', limit: UPLOAD_CHUNK_BYTES + 1024 }),
+  async (req, res) => {
+    try {
+      const row = uploadSessionRow(routeParam(req, 'id'), (req as any).user.id);
+      if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
+      if (row.status !== 'uploading') {
+        if (row.status === 'completed') return res.json(publicUploadSession(row));
+        return res.status(409).json({ error: `Загрузка находится в состоянии ${row.status}` });
+      }
+
+      const offset = Number(req.get('x-upload-offset'));
+      if (!Number.isSafeInteger(offset) || offset < 0) return res.status(400).json({ error: 'Некорректное смещение чанка' });
+      const expectedOffset = Number(row.received_bytes || 0);
+      if (offset !== expectedOffset) {
+        return res.status(409).json({ error: 'Смещение устарело', expectedOffset });
+      }
+
+      const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
+      if (!body.length) return res.status(400).json({ error: 'Пустой чанк' });
+      if (body.length > UPLOAD_CHUNK_BYTES) return res.status(413).json({ error: 'Чанк слишком большой' });
+      if (expectedOffset + body.length > Number(row.file_size)) return res.status(413).json({ error: 'Чанк выходит за заявленный размер файла' });
+
+      const tempPath = resolve(uploadSessionsDir, basename(row.temp_name));
+      await appendFile(tempPath, body);
+      const actualSize = statSync(tempPath).size;
+      const stamp = now();
+      db.prepare('UPDATE upload_sessions SET received_bytes=?,updated_at=? WHERE id=?').run(actualSize, stamp, row.id);
+      res.json({ id: row.id, receivedBytes: actualSize, fileSize: Number(row.file_size), complete: actualSize === Number(row.file_size) });
+    } catch (error) {
+      fail(res, error);
+    }
+  }
+);
+
+app.delete('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSessionOwner, (req, res) => {
+  const row = (req as any).uploadSession;
+  if (row.status === 'completed') return res.status(409).json({ error: 'Завершённую загрузку отменить нельзя' });
+  for (const name of [row.temp_name, row.thumbnail_temp_name]) {
+    if (!name) continue;
+    const path = resolve(uploadSessionsDir, basename(name));
+    if (existsSync(path)) rmSync(path, { force: true });
+  }
+  db.prepare(`UPDATE upload_sessions SET status='cancelled',updated_at=? WHERE id=?`).run(now(), row.id);
+  res.json({ ok: true });
+});
+
+app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, requireAuth, uploadSessionOwner, queueQuota, async (req, res) => {
+  const row = uploadSessionRow(routeParam(req, 'id'), (req as any).user.id);
+  if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
+  if (row.status === 'completed' && row.video_id) return res.json({ id: row.video_id, status: 'processing', resumed: true });
+  if (row.status !== 'uploading') return res.status(409).json({ error: `Загрузка находится в состоянии ${row.status}` });
+
+  const tempPath = resolve(uploadSessionsDir, basename(row.temp_name));
+  const actualSize = existsSync(tempPath) ? statSync(tempPath).size : 0;
+  if (actualSize !== Number(row.file_size)) {
+    db.prepare('UPDATE upload_sessions SET received_bytes=?,updated_at=? WHERE id=?').run(actualSize, now(), row.id);
+    return res.status(409).json({ error: 'Файл загружен не полностью', receivedBytes: actualSize, fileSize: Number(row.file_size) });
+  }
+  if (!looksLikeVideo(tempPath)) return res.status(400).json({ error: 'Содержимое файла не похоже на поддерживаемое видео MP4/WebM/HLS' });
+
+  const extension = safeVideoExtensionFromMetadata(row.file_name, row.mime_type);
+  const finalVideoName = `${Date.now()}-${uid()}${extension}`;
+  const finalVideoPath = resolve(uploadsDir, finalVideoName);
+  let finalThumbName = '';
+  let finalThumbPath = '';
+  const thumbnailTempPath = row.thumbnail_temp_name ? resolve(uploadSessionsDir, basename(row.thumbnail_temp_name)) : '';
+
+  try {
+    db.prepare(`UPDATE upload_sessions SET status='assembling',updated_at=? WHERE id=?`).run(now(), row.id);
+    await rename(tempPath, finalVideoPath);
+
+    if (thumbnailTempPath && existsSync(thumbnailTempPath)) {
+      if (!looksLikeImage(thumbnailTempPath)) throw new Error('Обложка повреждена или имеет неподдерживаемый формат');
+      const thumbExt = extname(row.thumbnail_temp_name).toLowerCase();
+      finalThumbName = `${Date.now()}-${uid()}${['.png', '.webp'].includes(thumbExt) ? thumbExt : '.jpg'}`;
+      finalThumbPath = resolve(uploadsDir, finalThumbName);
+      await rename(thumbnailTempPath, finalThumbPath);
+    }
+
+    const user = (req as any).user;
+    const id = uid();
+    const jobId = uid();
+    const stamp = now();
+    const sourceUrl = `/uploads/${finalVideoName}`;
+    let tags: string[] = [];
+    try { tags = parseTags(JSON.parse(row.tags || '[]'), true); } catch { tags = parseTags(undefined, true); }
+
+    let transactionOpen = false;
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      transactionOpen = true;
+      db.prepare(`INSERT INTO videos (
+        id,creator_id,title,description,video_url,thumbnail_url,category,visibility,status,published_at,created_at,
+        original_video_url,hls_master_url,processing_progress,processing_stage,updated_at
+      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
+        id, user.id, cleanText(row.title, 140), cleanText(row.description), sourceUrl,
+        finalThumbName ? `/uploads/${finalThumbName}` : '/video-placeholder.svg',
+        row.category, row.visibility, 'processing', stamp, stamp,
+        sourceUrl, '', 0, 'queued', stamp
+      );
+      setVideoTags(id, tags, 'user');
+      db.prepare(`INSERT INTO processing_jobs (id,video_id,creator_id,type,status,stage,progress,priority,attempts,queued_at) VALUES (?,?,?,'transcode','queued','queued',0,0,0,?)`)
+        .run(jobId, id, user.id, stamp);
+      notify(user.id, 'video_queued', `«${cleanText(row.title, 140)}» полностью загружено и поставлено в очередь обработки.`, { targetType: 'video', targetId: id });
+      db.prepare(`UPDATE upload_sessions SET status='completed',video_id=?,received_bytes=?,updated_at=?,error=NULL WHERE id=?`)
+        .run(id, actualSize, stamp, row.id);
+      db.exec('COMMIT');
+      transactionOpen = false;
+    } catch (error) {
+      if (transactionOpen) db.exec('ROLLBACK');
+      throw error;
+    }
+
+    res.status(201).json({ id, jobId, status: 'processing', source: 'chunked', bytes: actualSize });
+  } catch (error) {
+    try {
+      if (existsSync(finalVideoPath) && !existsSync(tempPath)) await rename(finalVideoPath, tempPath);
+      if (finalThumbPath && existsSync(finalThumbPath) && thumbnailTempPath && !existsSync(thumbnailTempPath)) await rename(finalThumbPath, thumbnailTempPath);
+    } catch {}
+    db.prepare(`UPDATE upload_sessions SET status='uploading',error=?,updated_at=? WHERE id=?`).run(cleanText(error instanceof Error ? error.message : 'Ошибка завершения загрузки', 1000), now(), row.id);
+    fail(res, error);
+  }
+});
 
 app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota, upload.fields([{ name: 'video', maxCount: 1 }, { name: 'thumbnail', maxCount: 1 }]), (req, res) => {
   const files = req.files as Record<string, Express.Multer.File[]> | undefined;
@@ -1415,6 +1723,13 @@ if (existsSync(dist)) {
 }
 
 app.use((err: any, _req: Request, res: Response, _next: NextFunction) => {
+  const aborted = err?.type === 'request.aborted' || err?.code === 'ECONNRESET' || err?.message === 'Request aborted';
+  if (aborted) {
+    console.warn('[upload] Клиент оборвал HTTP-запрос; сервер продолжает работу, chunk uploader сможет повторить только потерянную часть.');
+    if (!res.headersSent) return res.status(499).json({ error: 'Запрос был прерван клиентом' });
+    return;
+  }
+
   console.error(err);
   if (err?.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'Файл превышает допустимый размер для этого поля.' });
   res.status(500).json({ error: err?.message || 'Внутренняя ошибка сервера' });

@@ -21,7 +21,7 @@ import {
   useSearchParams
 } from 'react-router-dom';
 import Hls from 'hls.js';
-import { api, date, fmt, uploadForm } from './api.ts';
+import { api, date, fmt, uploadForm, uploadVideoChunks, type ChunkUploadSession } from './api.ts';
 import {
   AlertTriangle,
   BarChart3,
@@ -789,24 +789,138 @@ function StudioPage() {
   };
   const upload = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const form = event.currentTarget; const data = new FormData(form); const file = data.get('video');
-    const hasFile = file instanceof File && file.size > 0; const url = String(data.get('videoUrl') || '').trim();
+    const form = event.currentTarget;
+    const data = new FormData(form);
+    const file = data.get('video');
+    const thumb = data.get('thumbnail');
+    const hasFile = file instanceof File && file.size > 0;
+    const url = String(data.get('videoUrl') || '').trim();
+
     if (!hasFile && !url) { setPhase('error'); setNotice('Выбери видеофайл или укажи прямой URL.'); return; }
     if (hasFile && !videoMeta) { setPhase('error'); setNotice('Сначала дождись проверки выбранного файла.'); return; }
-    if (url) { try { const parsed = new URL(url); if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error(); } catch { setPhase('error'); setNotice('URL видео выглядит неверно. Нужен http(s)-адрес.'); return; } }
-    data.set('tags', tags);
+    if (url) {
+      try {
+        const parsed = new URL(url);
+        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error();
+      } catch {
+        setPhase('error'); setNotice('URL видео выглядит неверно. Нужен http(s)-адрес.'); return;
+      }
+    }
+
     setNotice(''); setPhase('uploading'); setProgress(0); setLoadedBytes(0); setSpeed(0); setEta(0);
-    const started = performance.now();
+
     try {
-      const result = await uploadForm<{ id: string; status: string }>('/api/studio/videos', data, (loaded, total, percent) => {
-        const elapsed = Math.max(.2, (performance.now() - started) / 1000); const currentSpeed = loaded / elapsed;
-        setLoadedBytes(loaded); setTotalBytes(total); setProgress(percent); setSpeed(currentSpeed); setEta(currentSpeed > 0 ? (total - loaded) / currentSpeed : 0);
-      });
-      setLatestId(result.id); setProgress(100); setPhase(result.status === 'processing' ? 'queued' : 'success');
-      setNotice(result.status === 'processing' ? 'Файл принят. Видео поставлено в очередь: теперь Studio сама покажет позицию, кодирование и готовые качества.' : 'Внешний источник опубликован без локального транскодирования.');
+      let result: { id: string; status: string };
+
+      if (hasFile && file instanceof File) {
+        const metadata = {
+          fileName: file.name,
+          fileSize: file.size,
+          mimeType: file.type || 'application/octet-stream',
+          title: String(data.get('title') || ''),
+          description: String(data.get('description') || ''),
+          category: String(data.get('category') || ''),
+          visibility: String(data.get('visibility') || 'public'),
+          tags: tags.split(',').map(value => value.trim()).filter(Boolean)
+        };
+
+        const resumeKey = `nekostream-upload:${file.name}:${file.size}:${file.lastModified}`;
+        let session: ChunkUploadSession | null = null;
+        const savedId = window.localStorage.getItem(resumeKey);
+
+        if (savedId) {
+          try {
+            const saved = await api<ChunkUploadSession>(`/api/studio/upload-sessions/${savedId}`);
+            if (saved.fileName === file.name && saved.fileSize === file.size && !['cancelled', 'failed'].includes(saved.status)) {
+              session = saved;
+              if (saved.status === 'uploading') {
+                await api(`/api/studio/upload-sessions/${saved.id}`, { method: 'PATCH', body: JSON.stringify(metadata) });
+              }
+            } else {
+              window.localStorage.removeItem(resumeKey);
+            }
+          } catch {
+            window.localStorage.removeItem(resumeKey);
+          }
+        }
+
+        if (!session) {
+          session = await api<ChunkUploadSession>('/api/studio/upload-sessions', {
+            method: 'POST',
+            body: JSON.stringify(metadata)
+          });
+          window.localStorage.setItem(resumeKey, session.id);
+        }
+
+        if (session.status === 'completed' && session.videoId) {
+          result = { id: session.videoId, status: 'processing' };
+        } else {
+          if (thumb instanceof File && thumb.size > 0) {
+            const thumbData = new FormData();
+            thumbData.set('thumbnail', thumb);
+            await api(`/api/studio/upload-sessions/${session.id}/thumbnail`, { method: 'POST', body: thumbData });
+          }
+
+          const baseLoaded = Number(session.receivedBytes || 0);
+          const started = performance.now();
+          await uploadVideoChunks(
+            session.id,
+            file,
+            (loaded, total, percent) => {
+              const elapsed = Math.max(.2, (performance.now() - started) / 1000);
+              const transferred = Math.max(0, loaded - baseLoaded);
+              const currentSpeed = transferred / elapsed;
+              setLoadedBytes(loaded);
+              setTotalBytes(total);
+              setProgress(percent);
+              setSpeed(currentSpeed);
+              setEta(currentSpeed > 0 ? (total - loaded) / currentSpeed : 0);
+            },
+            (attempt, message) => {
+              setNotice(`Связь прервалась: ${message}. Автоповтор ${attempt}/8 — уже переданные части не пропадут.`);
+            }
+          );
+
+          try {
+            result = await api<{ id: string; status: string }>(`/api/studio/upload-sessions/${session.id}/complete`, { method: 'POST' });
+          } catch (completeError) {
+            const status = await api<ChunkUploadSession>(`/api/studio/upload-sessions/${session.id}`).catch(() => null);
+            if (status?.status === 'completed' && status.videoId) {
+              result = { id: status.videoId, status: 'processing' };
+            } else {
+              throw completeError;
+            }
+          }
+        }
+
+        window.localStorage.removeItem(resumeKey);
+      } else {
+        data.delete('video');
+        data.set('tags', tags);
+        const started = performance.now();
+        result = await uploadForm<{ id: string; status: string }>('/api/studio/videos', data, (loaded, total, percent) => {
+          const elapsed = Math.max(.2, (performance.now() - started) / 1000);
+          const currentSpeed = loaded / elapsed;
+          setLoadedBytes(loaded); setTotalBytes(total); setProgress(percent); setSpeed(currentSpeed); setEta(currentSpeed > 0 ? (total - loaded) / currentSpeed : 0);
+        });
+      }
+
+      setLatestId(result.id);
+      setProgress(100);
+      setPhase(result.status === 'processing' ? 'queued' : 'success');
+      setNotice(result.status === 'processing'
+        ? 'Файл полностью принят частями и поставлен в очередь. При кратком обрыве сети повторная загрузка уже не начинается с нуля.'
+        : 'Внешний источник опубликован без локального транскодирования.');
       await load();
-      form.reset(); setVideoMeta(null); setRemoteUrl(''); setTags(defaultTag); setThumbnailPreview(old => { if (old) URL.revokeObjectURL(old); return ''; });
-    } catch (error: any) { setPhase('error'); setNotice(error.message || 'Не удалось загрузить видео.'); }
+      form.reset();
+      setVideoMeta(null);
+      setRemoteUrl('');
+      setTags(defaultTag);
+      setThumbnailPreview(old => { if (old) URL.revokeObjectURL(old); return ''; });
+    } catch (error: any) {
+      setPhase('error');
+      setNotice(`${error.message || 'Не удалось загрузить видео.'} Если файл выбран снова без изменений, NekoStream попробует продолжить с уже загруженного места.`);
+    }
   };
 
   const reprocess = async (video: VideoT) => {
@@ -822,7 +936,7 @@ function StudioPage() {
   };
 
   const isBusy = phase === 'checking' || phase === 'uploading';
-  const phaseTitle = { idle: 'Ожидаем файл', checking: 'Проверяем файл', ready: 'Файл готов к загрузке', uploading: 'Передаём на сервер', queued: 'Принято в очередь', success: 'Видео опубликовано', error: 'Нужна проверка' }[phase];
+  const phaseTitle = { idle: 'Ожидаем файл', checking: 'Проверяем файл', ready: 'Файл готов к загрузке', uploading: 'Передаём частями', queued: 'Принято в очередь', success: 'Видео опубликовано', error: 'Нужна проверка' }[phase];
   const step = (name: string, state: 'done' | 'active' | 'todo') => <div className={`upload-step ${state}`}><span>{state === 'done' ? <CheckCircle2 /> : state === 'active' ? <LoaderCircle /> : <span className="step-dot" />}</span><b>{name}</b></div>;
   const stepState = (n: number): 'done' | 'active' | 'todo' => {
     if (phase === 'queued' || phase === 'success') return 'done';
