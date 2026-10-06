@@ -46,6 +46,7 @@ import {
   ListVideo,
   LoaderCircle,
   LogIn,
+  LogOut,
   Mail,
   Menu,
   MessageCircle,
@@ -335,6 +336,37 @@ function notificationActor(item: any) {
   return '';
 }
 
+function notificationBody(item: any) {
+  const commentBody = typeof item.context?.commentBody === 'string' ? item.context.commentBody.trim() : '';
+  if (commentBody && ['comment', 'comment_reply'].includes(item.type)) return commentBody;
+  if (item.type === 'new_video' && item.video_title) return `«${item.video_title}»`;
+  return item.message || '';
+}
+
+function NotificationItem({ item, compact = false, onOpen }: { item: any; compact?: boolean; onOpen?: (item: any) => void }) {
+  const actorHref = item.actor_username ? `/creator/${item.actor_username}` : '';
+  const href = notificationHref(item);
+  const actorLabel = item.actor_name || (item.actor_username ? `@${item.actor_username}` : 'NekoStream');
+  const body = notificationBody(item);
+  const open = () => onOpen?.(item);
+
+  return <div className={`${compact ? 'notification-mini' : 'notification-row'} ${!item.read_at ? 'unread' : ''}`}>
+    {actorHref ? <Link className="notification-avatar-link" to={actorHref} onClick={open}><img src={item.actor_avatar || `https://api.dicebear.com/9.x/thumbs/svg?seed=${item.actor_username}`} alt="" /></Link> : <span className="notification-avatar-link"><img src={item.actor_avatar || 'https://api.dicebear.com/9.x/thumbs/svg?seed=system'} alt="" /></span>}
+    <div className="notification-card-copy">
+      <div className="notification-card-heading">
+        {actorHref ? <Link className="notification-actor-link" to={actorHref} onClick={open}>{actorLabel}</Link> : <strong>{actorLabel}</strong>}
+        <span>{notificationTitle(item)}</span>
+      </div>
+      {item.type === 'new_video' && item.video_thumbnail ? <Link to={href} className="notification-video-preview" onClick={open}>
+        <SafeThumb src={item.video_thumbnail} alt={item.video_title || 'Новое видео'} />
+        <span><strong>{item.video_title || 'Новое видео'}</strong><small>Перейти к просмотру</small></span>
+      </Link> : <Link to={href} className="notification-event-link" onClick={open}><p>{body}</p></Link>}
+      <small className="notification-time">{date(item.created_at)}</small>
+    </div>
+    {!compact && <Link className="notification-open" to={href} onClick={open}>Открыть →</Link>}
+  </div>;
+}
+
 function NotificationBell({ unread, onUnreadChange }: { unread: number; onUnreadChange: (value: number | ((prev: number) => number)) => void }) {
   const [open, setOpen] = useState(false);
   const [items, setItems] = useState<any[]>([]);
@@ -382,12 +414,9 @@ function NotificationBell({ unread, onUnreadChange }: { unread: number; onUnread
     {open && <div className="notification-popover">
       <div className="notification-popover-head"><div><strong>Уведомления</strong><span>{unread ? `${unread} непрочитанных` : 'Новых нет'}</span></div>{unread > 0 && <button onClick={() => void readAll()}>Прочитать всё</button>}</div>
       <div className="notification-popover-list">
-        {loading ? <div className="notification-popover-empty"><LoaderCircle className="spin" />Загружаем…</div> : items.length ? items.map(item => <Link key={item.id} to={notificationHref(item)} className={`notification-mini ${!item.read_at ? 'unread' : ''}`} onClick={() => void markRead(item)}>
-          <img src={item.actor_avatar || 'https://api.dicebear.com/9.x/thumbs/svg?seed=system'} />
-          <div><strong>{notificationTitle(item)}</strong><p>{item.message}</p><small>{date(item.created_at)}</small></div>
-        </Link>) : <div className="notification-popover-empty">Уведомлений пока нет.</div>}
+        {loading ? <div className="notification-popover-empty"><LoaderCircle className="spin" />Загружаем…</div> : items.length ? items.map(item => <NotificationItem key={item.id} item={item} compact onOpen={row => void markRead(row)} />) : <div className="notification-popover-empty">Уведомлений пока нет.</div>}
       </div>
-      <Link className="notification-popover-footer" to="/me?tab=notifications">Открыть все уведомления</Link>
+      <Link className="notification-popover-footer" to="/me?tab=notifications">Открыть полностью</Link>
     </div>}
   </div>;
 }
@@ -1038,7 +1067,7 @@ function CreatorPage() {
       setError(e.message);
     }
   };
-  return <div><div className="creator-banner" style={{ backgroundImage: `url(${data.creator.banner_url || 'https://picsum.photos/seed/banner/1600/350'})` }} /><div className="page creator-page"><div className="creator-profile"><img src={data.creator.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${data.creator.username}`} /><div><h1>{data.creator.display_name}</h1><p>@{data.creator.username} · {fmt(data.creator.followers)} подписчиков</p><span>{data.creator.bio}</span></div><div className="creator-profile-actions">{data.viewer?.isOwner ? <Link className="secondary" to="/me?tab=settings"><Settings />Настроить профиль</Link> : <button className={data.viewer?.following ? 'secondary' : 'primary'} onClick={() => void follow()}><UserPlus />{data.viewer?.following ? 'Вы подписаны' : 'Подписаться'}</button>}</div></div><SectionTitle icon={<Video />} title="Видео автора" /><VideoGrid videos={data.videos} />{data.playlists?.length > 0 && <><SectionTitle icon={<ListVideo />} title="Плейлисты" /><div className="playlist-grid">{data.playlists.map((p: any) => <Link className="playlist-card creator-playlist-card" to={`/playlist/${p.id}`} key={p.id}><span className="creator-playlist-cover"><SafeThumb src={p.cover_url} alt={`Обложка плейлиста ${p.title}`} /><b><ListVideo />{p.item_count}</b></span><strong>{p.title}</strong><span>{p.item_count} видео</span></Link>)}</div></>}</div></div>;
+  return <div><div className={`creator-banner ${data.creator.banner_url ? 'has-image' : ''}`} style={data.creator.banner_url ? { backgroundImage: `url(${data.creator.banner_url})` } : undefined} /><div className="page creator-page"><div className="creator-profile"><img src={data.creator.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${data.creator.username}`} /><div><h1>{data.creator.display_name}</h1><p>@{data.creator.username} · {fmt(data.creator.followers)} подписчиков</p><span>{data.creator.bio}</span></div><div className="creator-profile-actions">{data.viewer?.isOwner ? <Link className="secondary" to="/me?tab=settings"><Settings />Настроить профиль</Link> : <button className={data.viewer?.following ? 'secondary' : 'primary'} onClick={() => void follow()}><UserPlus />{data.viewer?.following ? 'Вы подписаны' : 'Подписаться'}</button>}</div></div><SectionTitle icon={<Video />} title="Видео автора" /><VideoGrid videos={data.videos} />{data.playlists?.length > 0 && <><SectionTitle icon={<ListVideo />} title="Плейлисты" /><div className="playlist-grid">{data.playlists.map((p: any) => <Link className="playlist-card creator-playlist-card" to={`/playlist/${p.id}`} key={p.id}><span className="creator-playlist-cover"><SafeThumb src={p.cover_url} alt={`Обложка плейлиста ${p.title}`} /><b><ListVideo />{p.item_count}</b></span><strong>{p.title}</strong><span>{p.item_count} видео</span></Link>)}</div></>}</div></div>;
 }
 
 function SearchPage() {
@@ -1086,7 +1115,7 @@ function MePage() {
   ] as const;
 
   return <div className="me-page">
-    <div className="me-banner" style={{ backgroundImage: `linear-gradient(0deg,rgba(5,16,40,.45),rgba(5,16,40,.06)),url(${user.banner_url || 'https://picsum.photos/seed/mebanner/1600/360'})` }} />
+    <div className={`me-banner ${user.banner_url ? 'has-image' : ''}`} style={user.banner_url ? { backgroundImage: `linear-gradient(0deg,rgba(5,16,40,.45),rgba(5,16,40,.06)),url(${user.banner_url})` } : undefined} />
     <div className="page me-layout">
       <aside className="me-sidebar">
         <div className="me-identity"><img src={user.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${user.username}`} /><h2>{user.display_name}</h2><span>@{user.username}</span><p>{user.bio || 'Добавь пару слов о себе в настройках профиля.'}</p></div>
@@ -1115,12 +1144,11 @@ function MeOverview({ summary }: { summary: any }) {
 }
 
 function notificationTitle(item: any) {
-  const actor = notificationActor(item);
   const labels: Record<string, string> = {
-    new_video: actor ? `${actor} выпустил новое видео` : 'Новое видео',
-    new_follower: actor ? `${actor} подписался на вас` : 'Новый подписчик',
-    comment: actor ? `${actor} оставил комментарий` : 'Новый комментарий',
-    comment_reply: actor ? `${actor} ответил на комментарий` : 'Ответ на комментарий',
+    new_video: 'выпустил новое видео',
+    new_follower: 'подписался на вас',
+    comment: 'оставил комментарий',
+    comment_reply: 'ответил на ваш комментарий',
     video_queued: 'Видео поставлено в очередь',
     video_ready: 'Видео готово',
     processing_warning: 'Проблема обработки',
@@ -1142,7 +1170,7 @@ function NotificationsPanel({ onRead }: { onRead: () => void }) {
     catch { await load(); }
   };
   const readAll = async () => { await api('/api/me/notifications/read', { method: 'POST', body: JSON.stringify({}) }); await load(); onRead(); };
-  return <><SectionTitle icon={<Bell />} title="Уведомления" sub="Кто и что сделал — с прямым переходом к событию" /><div className="panel-heading"><span>{items.filter(x => !x.read_at).length} непрочитанных</span><button className="secondary" onClick={readAll}><CheckCircle2 />Прочитать всё</button></div><div className="notification-list">{items.length ? items.map(item => <Link className={`notification-row ${!item.read_at ? 'unread' : ''}`} key={item.id} to={notificationHref(item)} onClick={() => void markRead(item)}><img src={item.actor_avatar || 'https://api.dicebear.com/9.x/thumbs/svg?seed=system'} /><div><strong>{notificationTitle(item)}</strong><p>{item.message}</p>{item.actor_username && <small className="notification-actor">@{item.actor_username}</small>}<small>{date(item.created_at)}</small></div><span className="notification-open">Открыть →</span></Link>) : <div className="empty">Уведомлений пока нет.</div>}</div></>;
+  return <><SectionTitle icon={<Bell />} title="Уведомления" sub="Кто, что написал и к какому контенту относится событие" /><div className="panel-heading"><span>{items.filter(x => !x.read_at).length} непрочитанных</span><button className="secondary" onClick={readAll}><CheckCircle2 />Прочитать всё</button></div><div className="notification-list">{items.length ? items.map(item => <NotificationItem key={item.id} item={item} onOpen={row => void markRead(row)} />) : <div className="empty">Уведомлений пока нет.</div>}</div></>;
 }
 
 function PlaylistsPanel() {
@@ -1256,14 +1284,133 @@ function FollowingPanel() {
 function MessagesPlaceholder() {
   return <><SectionTitle icon={<Mail />} title="Сообщения" sub="Архитектура уже заложена, интерфейс включим позже" /><div className="future-feature"><Mail /><h3>Личные сообщения — следующий социальный модуль</h3><p>Таблицы диалогов и сообщений уже существуют. Перед включением добавим блокировки, жалобы, антиспам, лимиты для новых аккаунтов и настройки «кто может писать» — иначе личка за неделю превращается в помойку.</p></div></>;
 }
+function useProfilePreview(file: File | null, currentUrl: string) {
+  const [url, setUrl] = useState(currentUrl);
+  useEffect(() => {
+    if (!file) { setUrl(currentUrl); return; }
+    const next = URL.createObjectURL(file);
+    setUrl(next);
+    return () => URL.revokeObjectURL(next);
+  }, [file, currentUrl]);
+  return url;
+}
+
+async function inspectProfileImage(file: File, kind: 'avatar' | 'banner') {
+  if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('Поддерживаются JPEG, PNG и WebP.');
+  const max = kind === 'avatar' ? 8 * 1024 * 1024 : 12 * 1024 * 1024;
+  if (file.size > max) throw new Error(kind === 'avatar' ? 'Аватар должен быть не больше 8 МБ.' : 'Баннер должен быть не больше 12 МБ.');
+  const url = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const node = new Image();
+      node.onload = () => resolve(node);
+      node.onerror = () => reject(new Error('Браузер не смог прочитать изображение.'));
+      node.src = url;
+    });
+    if (kind === 'avatar' && (img.naturalWidth < 256 || img.naturalHeight < 256)) throw new Error('Для аватара выбери изображение хотя бы 256×256.');
+    if (kind === 'banner' && (img.naturalWidth < 800 || img.naturalHeight < 200)) throw new Error('Для баннера выбери изображение хотя бы 800×200.');
+    return { width: img.naturalWidth, height: img.naturalHeight };
+  } finally { URL.revokeObjectURL(url); }
+}
+
+async function cropProfileImage(file: File, kind: 'avatar' | 'banner', positionX: number, positionY: number) {
+  const src = URL.createObjectURL(file);
+  try {
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const node = new Image();
+      node.onload = () => resolve(node);
+      node.onerror = () => reject(new Error('Не удалось подготовить изображение.'));
+      node.src = src;
+    });
+    const targetWidth = kind === 'avatar' ? 512 : 1600;
+    const targetHeight = kind === 'avatar' ? 512 : 400;
+    const scale = Math.max(targetWidth / img.naturalWidth, targetHeight / img.naturalHeight);
+    const cropWidth = targetWidth / scale;
+    const cropHeight = targetHeight / scale;
+    const sx = Math.max(0, (img.naturalWidth - cropWidth) * (positionX / 100));
+    const sy = Math.max(0, (img.naturalHeight - cropHeight) * (positionY / 100));
+    const canvas = document.createElement('canvas');
+    canvas.width = targetWidth; canvas.height = targetHeight;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) throw new Error('Canvas недоступен в этом браузере.');
+    ctx.drawImage(img, sx, sy, cropWidth, cropHeight, 0, 0, targetWidth, targetHeight);
+    const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(value => value ? resolve(value) : reject(new Error('Не удалось обработать изображение.')), 'image/webp', .9));
+    return new File([blob], `${kind}.webp`, { type: 'image/webp' });
+  } finally { URL.revokeObjectURL(src); }
+}
+
 function ProfileSettings({ user, onSaved }: { user: User; onSaved: () => Promise<void> }) {
+  const { logout } = useAuth();
+  const nav = useNavigate();
+  const [displayName, setDisplayName] = useState(user.display_name);
+  const [bio, setBio] = useState(user.bio || '');
+  const [commentNameMode, setCommentNameMode] = useState(user.comment_name_mode || 'display_name');
+  const [avatarFile, setAvatarFile] = useState<File | null>(null);
+  const [bannerFile, setBannerFile] = useState<File | null>(null);
+  const [avatarX, setAvatarX] = useState(50); const [avatarY, setAvatarY] = useState(50);
+  const [bannerX, setBannerX] = useState(50); const [bannerY, setBannerY] = useState(50);
+  const [previewMode, setPreviewMode] = useState<'desktop' | 'compact' | 'mobile'>('desktop');
   const [message, setMessage] = useState('');
-  const save = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault(); const form = new FormData(event.currentTarget);
-    try { await api('/api/me/profile', { method: 'PATCH', body: JSON.stringify({ displayName: form.get('displayName'), bio: form.get('bio'), avatarUrl: form.get('avatarUrl'), bannerUrl: form.get('bannerUrl'), commentNameMode: form.get('commentNameMode') }) }); setMessage('Профиль обновлён.'); await onSaved(); }
-    catch (e: any) { setMessage(e.message); }
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const avatarPreview = useProfilePreview(avatarFile, user.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${user.username}`);
+  const bannerPreview = useProfilePreview(bannerFile, user.banner_url || '');
+
+  const chooseImage = async (kind: 'avatar' | 'banner', file?: File) => {
+    if (!file) return;
+    setError(''); setMessage('');
+    try {
+      await inspectProfileImage(file, kind);
+      if (kind === 'avatar') { setAvatarFile(file); setAvatarX(50); setAvatarY(50); }
+      else { setBannerFile(file); setBannerX(50); setBannerY(50); }
+    } catch (e: any) { setError(e.message); }
   };
-  return <><SectionTitle icon={<Settings />} title="Профиль и настройки" />{message && <div className="notice">{message}</div>}<form className="profile-settings panel" onSubmit={save}><label>Отображаемое имя<input name="displayName" defaultValue={user.display_name} required maxLength={40} /></label><label>Bio<textarea name="bio" defaultValue={user.bio} rows={4} maxLength={500} /></label><label>Avatar URL<input name="avatarUrl" defaultValue={user.avatar_url} placeholder="https://..." /></label><label>Banner URL<input name="bannerUrl" defaultValue={user.banner_url} placeholder="https://..." /></label><label>Имя в комментариях<select name="commentNameMode" defaultValue={user.comment_name_mode || 'display_name'}><option value="display_name">Отображаемое имя</option><option value="username">@username</option></select><small>Ты сам выбираешь, что остальные увидят рядом с твоими комментариями.</small></label><button className="primary"><Save />Сохранить</button></form></>;
+
+  const uploadMedia = async (kind: 'avatar' | 'banner', file: File, x: number, y: number) => {
+    const cropped = await cropProfileImage(file, kind, x, y);
+    const form = new FormData(); form.set('image', cropped);
+    const result: any = await uploadForm(`/api/me/profile-media/${kind}`, form);
+    return String(result.url || '');
+  };
+
+  const save = async (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault(); setSaving(true); setError(''); setMessage('');
+    try {
+      let avatarUrl = user.avatar_url || '';
+      let bannerUrl = user.banner_url || '';
+      if (avatarFile) avatarUrl = await uploadMedia('avatar', avatarFile, avatarX, avatarY);
+      if (bannerFile) bannerUrl = await uploadMedia('banner', bannerFile, bannerX, bannerY);
+      await api('/api/me/profile', { method: 'PATCH', body: JSON.stringify({ displayName, bio, avatarUrl, bannerUrl, commentNameMode }) });
+      setAvatarFile(null); setBannerFile(null); setAvatarX(50); setAvatarY(50); setBannerX(50); setBannerY(50);
+      setMessage('Профиль обновлён. Изображения подготовлены под NekoStream.');
+      await onSaved();
+    } catch (e: any) { setError(e.message); }
+    finally { setSaving(false); }
+  };
+
+  const signOut = async () => {
+    if (!confirm('Выйти из аккаунта на этом устройстве?')) return;
+    await logout(); nav('/');
+  };
+
+  return <>
+    <SectionTitle icon={<Settings />} title="Профиль и настройки" sub="Аватар, баннер и внешний вид профиля без ссылок на сторонние картинки" />
+    {error && <ErrorBox message={error} />}{message && <div className="success-box">{message}</div>}
+    <div className="profile-preview-toolbar"><strong>Предпросмотр</strong><div className="segmented">{(['desktop','compact','mobile'] as const).map(mode => <button type="button" key={mode} className={previewMode === mode ? 'on' : ''} onClick={() => setPreviewMode(mode)}>{mode === 'desktop' ? 'Компьютер' : mode === 'compact' ? 'Миниатюра' : 'Телефон'}</button>)}</div></div>
+    <div className={`profile-live-preview ${previewMode}`}>
+      <div className={`profile-live-banner ${bannerPreview ? 'has-image' : ''}`} style={bannerPreview ? { backgroundImage: `url(${bannerPreview})`, backgroundPosition: `${bannerX}% ${bannerY}%` } : undefined} />
+      <div className="profile-live-identity"><img src={avatarPreview} style={{ objectPosition: `${avatarX}% ${avatarY}%` }} /><div><strong>{displayName || user.display_name}</strong><span>@{user.username}</span><p>{bio || 'Пара слов о себе появится здесь.'}</p></div></div>
+    </div>
+    <form className="profile-settings profile-settings-modern panel" onSubmit={save}>
+      <div className="profile-media-grid">
+        <section className="profile-media-card"><div className="profile-media-heading"><Camera /><div><strong>Аватар</strong><span>JPEG / PNG / WebP · минимум 256×256 · до 8 МБ</span></div></div><label className="profile-file-button"><Camera />{avatarFile ? 'Выбрать другой файл' : 'Выбрать аватар'}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => void chooseImage('avatar', e.target.files?.[0])} /></label><div className="crop-controls"><label>Область по горизонтали<input type="range" min="0" max="100" value={avatarX} disabled={!avatarFile} onChange={e => setAvatarX(Number(e.target.value))} /></label><label>Область по вертикали<input type="range" min="0" max="100" value={avatarY} disabled={!avatarFile} onChange={e => setAvatarY(Number(e.target.value))} /></label></div>{!avatarFile && <small>Чтобы изменить кадрирование аватара, выбери новый файл.</small>}</section>
+        <section className="profile-media-card"><div className="profile-media-heading"><ImageIcon /><div><strong>Баннер</strong><span>JPEG / PNG / WebP · минимум 800×200 · до 12 МБ</span></div></div><label className="profile-file-button"><ImageIcon />{bannerFile ? 'Выбрать другой файл' : 'Выбрать баннер'}<input type="file" accept="image/jpeg,image/png,image/webp" onChange={e => void chooseImage('banner', e.target.files?.[0])} /></label><div className="crop-controls"><label>Область по горизонтали<input type="range" min="0" max="100" value={bannerX} disabled={!bannerFile} onChange={e => setBannerX(Number(e.target.value))} /></label><label>Область по вертикали<input type="range" min="0" max="100" value={bannerY} disabled={!bannerFile} onChange={e => setBannerY(Number(e.target.value))} /></label></div>{!bannerFile && <small>Выбери новый баннер, чтобы настроить видимую область.</small>}</section>
+      </div>
+      <div className="profile-fields-grid"><label>Отображаемое имя<input value={displayName} onChange={e => setDisplayName(e.target.value)} required maxLength={40} /></label><label>Bio<textarea value={bio} onChange={e => setBio(e.target.value)} rows={4} maxLength={500} /></label><label>Имя в комментариях<select value={commentNameMode} onChange={e => setCommentNameMode(e.target.value as 'display_name' | 'username')}><option value="display_name">Отображаемое имя</option><option value="username">@username</option></select><small>Ты сам выбираешь, что остальные увидят рядом с комментариями.</small></label></div>
+      <button className="primary" disabled={saving}><Save />{saving ? 'Сохраняем…' : 'Сохранить профиль'}</button>
+    </form>
+    <section className="account-danger-zone panel"><div><strong>Аккаунт</strong><span>Завершить текущую сессию на этом устройстве.</span></div><button className="danger-ghost account-logout" onClick={() => void signOut()}><LogOut />Выйти из аккаунта</button></section>
+  </>;
 }
 
 type UploadPhase = 'idle' | 'checking' | 'ready' | 'uploading' | 'queued' | 'success' | 'error';

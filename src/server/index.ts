@@ -19,10 +19,12 @@ const port = Number(process.env.PORT || 4000);
 const uploadsDir = resolve('./data/uploads');
 const mediaDir = resolve('./data/transcoded');
 const bugMediaDir = resolve('./data/bug-reports');
+const profileMediaDir = resolve('./data/profile-media');
 const uploadSessionsDir = resolve('./data/upload-sessions');
 mkdirSync(uploadsDir, { recursive: true });
 mkdirSync(mediaDir, { recursive: true });
 mkdirSync(bugMediaDir, { recursive: true });
+mkdirSync(profileMediaDir, { recursive: true });
 mkdirSync(uploadSessionsDir, { recursive: true });
 
 const APP_VERSION = (() => {
@@ -185,6 +187,10 @@ app.use('/bug-media', async (req, res, next) => {
     next();
   } catch (error) { next(error); }
 }, express.static(bugMediaDir, { maxAge: '15m', fallthrough: false, dotfiles: 'deny' }));
+
+// Profile avatars and banners are public media by design, but uploads are still
+// validated and only writable by the authenticated profile owner.
+app.use('/profile-media', express.static(profileMediaDir, { maxAge: '1d', fallthrough: false, dotfiles: 'deny' }));
 
 const authLimit = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false });
 const writeLimit = rateLimit({ windowMs: 60_000, limit: 45, standardHeaders: 'draft-8', legacyHeaders: false });
@@ -353,6 +359,14 @@ function looksLikeVideo(path: string) {
 
 function looksLikeImage(path: string) {
   const head = readFileSync(path).subarray(0, 16);
+  const png = head.length >= 8 && head[0] === 0x89 && head.toString('ascii', 1, 4) === 'PNG';
+  const jpg = head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
+  const webp = head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP';
+  return png || jpg || webp;
+}
+
+function looksLikeImageBuffer(buffer: Buffer) {
+  const head = buffer.subarray(0, 16);
   const png = head.length >= 8 && head[0] === 0x89 && head.toString('ascii', 1, 4) === 'PNG';
   const jpg = head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
   const webp = head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP';
@@ -735,10 +749,10 @@ app.post('/api/videos/:id/comments', writeLimit, requireAuth, (req, res) => {
     const video = db.prepare('SELECT creator_id,title FROM videos WHERE id=?').get(videoId) as any;
 
     if (replyTarget && replyTarget.user_id !== user.id) {
-      notify(replyTarget.user_id, 'comment_reply', `${user.display_name} (@${user.username}) ответил на ваш комментарий.`, { actorId: user.id, targetType: 'video', targetId: videoId });
+      notify(replyTarget.user_id, 'comment_reply', `${user.display_name} (@${user.username}) ответил на ваш комментарий.`, { actorId: user.id, targetType: 'video', targetId: videoId, context: { commentBody: body } });
     }
     if (video && video.creator_id !== user.id && video.creator_id !== replyTarget?.user_id) {
-      notify(video.creator_id, 'comment', `${user.display_name} (@${user.username}) оставил комментарий к «${video.title}».`, { actorId: user.id, targetType: 'video', targetId: videoId });
+      notify(video.creator_id, 'comment', `${user.display_name} (@${user.username}) оставил комментарий к «${video.title}».`, { actorId: user.id, targetType: 'video', targetId: videoId, context: { commentBody: body } });
     }
 
     const row = db.prepare(`${commentSelect} WHERE c.id=?`).get(user.id, user.id, id);
@@ -832,6 +846,45 @@ app.get('/api/me/summary', requireAuth, (req, res) => {
   });
 });
 
+const profileMediaUpload = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 12 * 1024 * 1024, files: 1, fields: 4 },
+  fileFilter: (_req, file, callback) => {
+    if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.mimetype)) {
+      callback(new Error('Изображение профиля должно быть JPEG, PNG или WebP'));
+      return;
+    }
+    callback(null, true);
+  }
+});
+
+app.post('/api/me/profile-media/:kind', uploadLimit, requireAuth, profileMediaUpload.single('image'), async (req, res) => {
+  try {
+    const user = (req as any).user;
+    const kind = routeParam(req, 'kind');
+    if (!['avatar', 'banner'].includes(kind)) return res.status(400).json({ error: 'Неизвестный тип изображения профиля' });
+    if (!req.file?.buffer?.length) return res.status(400).json({ error: 'Выбери изображение' });
+    if (!looksLikeImageBuffer(req.file.buffer)) return res.status(400).json({ error: 'Файл не похож на JPEG, PNG или WebP' });
+
+    const ext = req.file.mimetype === 'image/png' ? '.png' : req.file.mimetype === 'image/jpeg' ? '.jpg' : '.webp';
+    const userDir = resolve(profileMediaDir, user.id);
+    mkdirSync(userDir, { recursive: true });
+    const fileName = `${kind}-${Date.now()}-${uid()}${ext}`;
+    const output = resolve(userDir, fileName);
+    await writeFile(output, req.file.buffer);
+
+    res.status(201).json({ url: `/profile-media/${user.id}/${fileName}` });
+  } catch (error) { fail(res, error); }
+});
+
+function removeOldProfileMedia(url: string, userId: string) {
+  const prefix = `/profile-media/${userId}/`;
+  if (!url?.startsWith(prefix)) return;
+  const name = basename(url);
+  const path = resolve(profileMediaDir, userId, name);
+  if (existsSync(path)) rmSync(path, { force: true });
+}
+
 app.patch('/api/me/profile', writeLimit, requireAuth, (req, res) => {
   try {
     const user = (req as any).user;
@@ -843,18 +896,36 @@ app.patch('/api/me/profile', writeLimit, requireAuth, (req, res) => {
       commentNameMode: z.enum(['display_name', 'username']).default('display_name')
     }).parse(req.body);
     for (const value of [data.avatarUrl, data.bannerUrl]) if (value) {
+      if (value.startsWith('/profile-media/')) continue;
       const url = new URL(value);
-      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Avatar/banner URL должен быть http(s)');
+      if (!['http:', 'https:'].includes(url.protocol)) throw new Error('Некорректный адрес изображения профиля');
     }
+    const previous = db.prepare('SELECT avatar_url,banner_url FROM users WHERE id=?').get(user.id) as any;
     db.prepare('UPDATE users SET display_name=?,bio=?,avatar_url=?,banner_url=?,comment_name_mode=? WHERE id=?')
       .run(cleanText(data.displayName, 40), cleanText(data.bio, 500), data.avatarUrl, data.bannerUrl, data.commentNameMode, user.id);
+    if (previous?.avatar_url && previous.avatar_url !== data.avatarUrl) removeOldProfileMedia(previous.avatar_url, user.id);
+    if (previous?.banner_url && previous.banner_url !== data.bannerUrl) removeOldProfileMedia(previous.banner_url, user.id);
     res.json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(user.id)) });
   } catch (error) { fail(res, error); }
 });
 
 app.get('/api/me/notifications', requireAuth, (req, res) => {
   const user = (req as any).user;
-  const notifications = db.prepare(`SELECT n.*,u.display_name actor_name,u.username actor_username,u.avatar_url actor_avatar FROM notifications n LEFT JOIN users u ON u.id=n.actor_id WHERE n.user_id=? ORDER BY n.created_at DESC LIMIT 100`).all(user.id);
+  const rows = db.prepare(`
+    SELECT n.*,u.display_name actor_name,u.username actor_username,u.avatar_url actor_avatar,
+           v.title video_title,v.thumbnail_url video_thumbnail
+    FROM notifications n
+    LEFT JOIN users u ON u.id=n.actor_id
+    LEFT JOIN videos v ON n.target_type='video' AND v.id=n.target_id
+    WHERE n.user_id=?
+    ORDER BY n.created_at DESC
+    LIMIT 100
+  `).all(user.id) as any[];
+  const notifications = rows.map(row => {
+    let context: Record<string, unknown> = {};
+    try { context = row.context_json ? JSON.parse(row.context_json) : {}; } catch { context = {}; }
+    return { ...row, context };
+  });
   res.json({ notifications });
 });
 app.post('/api/me/notifications/read', writeLimit, requireAuth, (req, res) => {

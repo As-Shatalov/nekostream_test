@@ -275,7 +275,8 @@ CREATE TABLE IF NOT EXISTS notifications (
   created_at TEXT NOT NULL,
   actor_id TEXT,
   target_type TEXT,
-  target_id TEXT
+  target_id TEXT,
+  context_json TEXT NOT NULL DEFAULT '{}'
 );
 CREATE INDEX IF NOT EXISTS idx_notifications_user ON notifications(user_id, read_at, created_at DESC);
 
@@ -416,6 +417,7 @@ addColumn('videos', "pre_moderation_visibility TEXT NOT NULL DEFAULT ''");
 addColumn('notifications', 'actor_id TEXT');
 addColumn('notifications', 'target_type TEXT');
 addColumn('notifications', 'target_id TEXT');
+addColumn('notifications', "context_json TEXT NOT NULL DEFAULT '{}'");
 addColumn('bug_reports', "client_context TEXT NOT NULL DEFAULT '{}'");
 addColumn('bug_reports', "screenshot_url TEXT NOT NULL DEFAULT ''");
 addColumn('bug_reports', "console_log TEXT NOT NULL DEFAULT ''");
@@ -502,11 +504,15 @@ export function getVideoTags(videoId: string) {
   `).all(videoId);
 }
 
-export const notify = (userId: string, type: string, message: string, options: { actorId?: string | null; targetType?: string | null; targetId?: string | null } = {}) => {
+export const notify = (userId: string, type: string, message: string, options: { actorId?: string | null; targetType?: string | null; targetId?: string | null; context?: Record<string, unknown> } = {}) => {
   db.prepare(`
-    INSERT INTO notifications (id,user_id,type,message,read_at,created_at,actor_id,target_type,target_id)
-    VALUES (?,?,?,?,NULL,?,?,?,?)
-  `).run(uid(), userId, type, message.slice(0, 500), now(), options.actorId ?? null, options.targetType ?? null, options.targetId ?? null);
+    INSERT INTO notifications (id,user_id,type,message,read_at,created_at,actor_id,target_type,target_id,context_json)
+    VALUES (?,?,?,?,NULL,?,?,?,?,?)
+  `).run(
+    uid(), userId, type, message.slice(0, 500), now(),
+    options.actorId ?? null, options.targetType ?? null, options.targetId ?? null,
+    JSON.stringify(options.context || {})
+  );
 };
 
 function seedTaxonomy() {
