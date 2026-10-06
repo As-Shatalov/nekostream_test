@@ -225,6 +225,7 @@ function Shell() {
     if (!user) { setUnread(0); return; }
     api<any>('/api/me/summary').then(r => setUnread(r.counts.notifications)).catch(() => {});
   }, [user, loc.pathname]);
+  useEffect(() => { setMobile(false); }, [loc.pathname, loc.search]);
 
   const submit = (event: FormEvent) => {
     event.preventDefault();
@@ -258,16 +259,29 @@ function Shell() {
         <button className="icon-btn mobile-menu" onClick={() => setMobile(!mobile)}>{mobile ? <X /> : <Menu />}</button>
       </div>
     </header>
-    {mobile && <div className="mobile-drawer">
-      <Link to="/">Главная</Link><Link to="/top">Топ</Link><Link to="/live">Стримы</Link><Link to="/squads">Сквады</Link>
-      {user && <><Link to="/me">Мой NekoStream</Link><Link to="/studio">Студия</Link><Link to={`/bug-report?from=${encodeURIComponent(loc.pathname + loc.search)}`}>Сообщить об ошибке</Link></>}
+    {mobile && <div className="mobile-drawer" role="dialog" aria-label="Мобильное меню">
+      <Link className={active('/')} to="/">Главная</Link>
+      <Link className={active('/top')} to="/top">Топ</Link>
+      <Link className={active('/live')} to="/live">Стримы</Link>
+      <Link className={active('/squads')} to="/squads">Сквады</Link>
+      {user && <>
+        <span className="mobile-drawer-separator" />
+        <Link to="/me?tab=notifications">Уведомления{unread > 0 ? ` · ${unread > 99 ? '99+' : unread}` : ''}</Link>
+        <Link to="/me">Мой NekoStream</Link>
+        <Link to="/studio">Creator Studio</Link>
+        <Link to={`/bug-report?from=${encodeURIComponent(loc.pathname + loc.search)}`}>Сообщить об ошибке</Link>
+        {(user.role === 'moderator' || user.role === 'admin') && <Link to="/moderation">Модерация</Link>}
+        {user.role === 'admin' && <Link to="/admin">Администрация</Link>}
+        <button className="mobile-logout" onClick={() => { setMobile(false); void logout(); }}>Выйти</button>
+      </>}
     </div>}
     <main><Outlet /></main>
-    <nav className="bottom-nav">
-      <Link to="/"><Home /><span>Главная</span></Link>
-      <Link to="/live"><Radio /><span>Стримы</span></Link>
-      <Link to="/studio"><Upload /><span>Студия</span></Link>
-      {user ? <Link to="/me"><UserIcon /><span>Моё</span></Link> : <Link to="/auth"><LogIn /><span>Войти</span></Link>}
+    <nav className="bottom-nav" aria-label="Основная навигация">
+      <Link className={active('/')} to="/"><Home /><span>Главная</span></Link>
+      <Link className={active('/top')} to="/top"><Sparkles /><span>Топ</span></Link>
+      <Link className={loc.pathname === '/live' || loc.pathname.startsWith('/stream/') ? 'active' : ''} to="/live"><Radio /><span>Стримы</span></Link>
+      <Link className={loc.pathname.startsWith('/studio') ? 'active' : ''} to="/studio"><Upload /><span>Студия</span></Link>
+      {user ? <Link className={['/me', '/favorites', '/watch-later', '/history'].some(path => loc.pathname === path || loc.pathname.startsWith(path + '/')) ? 'active' : ''} to="/me"><UserIcon /><span>Моё</span></Link> : <Link className={active('/auth')} to="/auth"><LogIn /><span>Войти</span></Link>}
     </nav>
   </div>;
 }
