@@ -7,26 +7,40 @@ import { tmpdir } from 'node:os';
 const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
 const ffprobe = process.env.FFPROBE_PATH || 'ffprobe';
 
+type EncoderCandidate = { id: string; label: string; args: string[] };
+
 function run(bin: string, args: string[], label: string) {
   const result = spawnSync(bin, args, {
     encoding: 'utf8',
     windowsHide: true,
-    shell: false
+    shell: false,
+    timeout: 20_000
   });
 
-  if (result.error) {
-    throw new Error(`${label}: ${result.error.message}`);
-  }
-
-  if (result.status !== 0) {
-    throw new Error(`${label}: код ${result.status}\n${String(result.stderr || '').slice(-2500)}`);
-  }
-
+  if (result.error) throw new Error(`${label}: ${result.error.message}`);
+  if (result.status !== 0) throw new Error(`${label}: код ${result.status}\n${String(result.stderr || '').slice(-2500)}`);
   return `${result.stdout || ''}${result.stderr || ''}`;
 }
 
 function assertIncludes(haystack: string, needle: string, label: string) {
   if (!haystack.includes(needle)) throw new Error(`${label}: не найден ${needle}`);
+}
+
+function testEncoder(candidate: EncoderCandidate) {
+  try {
+    run(ffmpeg, [
+      '-y', '-hide_banner', '-loglevel', 'error',
+      '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=0.7',
+      '-an', '-vf', 'format=yuv420p',
+      ...candidate.args,
+      '-frames:v', '15', '-f', 'null', '-'
+    ], `Тест ${candidate.label}`);
+    return true;
+  } catch (error) {
+    console.log(`  ✕ ${candidate.label}: найден в FFmpeg, но реальный encode не стартовал`);
+    console.log(`    ${String(error).split('\n')[0]}`);
+    return false;
+  }
 }
 
 console.log('NekoStream FFmpeg doctor');
@@ -43,17 +57,30 @@ assertIncludes(encoders, ' aac ', 'AAC encoder');
 console.log('✓ libx264 доступен');
 console.log('✓ AAC доступен');
 
-for (const optional of ['h264_nvenc', 'h264_qsv', 'h264_amf']) {
-  if (encoders.includes(optional)) console.log(`• найден аппаратный кандидат: ${optional}`);
+const candidates: EncoderCandidate[] = [
+  { id: 'h264_nvenc', label: 'NVIDIA NVENC', args: ['-c:v', 'h264_nvenc', '-preset', 'p4', '-profile:v', 'high', '-pix_fmt', 'yuv420p'] },
+  { id: 'h264_qsv', label: 'Intel Quick Sync', args: ['-c:v', 'h264_qsv', '-preset', 'faster', '-profile:v', 'main', '-pix_fmt', 'nv12'] },
+  { id: 'h264_amf', label: 'AMD AMF', args: ['-c:v', 'h264_amf', '-pix_fmt', 'nv12'] }
+];
+
+console.log('\nАппаратные энкодеры:');
+let recommended = 'libx264';
+for (const candidate of candidates) {
+  if (!encoders.includes(candidate.id)) {
+    console.log(`  · ${candidate.label}: не найден`);
+    continue;
+  }
+  const ok = testEncoder(candidate);
+  if (ok) {
+    console.log(`  ✓ ${candidate.label}: реальный encode прошёл`);
+    if (recommended === 'libx264') recommended = candidate.id;
+  }
 }
 
 const work = mkdtempSync(join(tmpdir(), 'nekostream-ffmpeg-'));
 try {
   const playlist = join(work, 'index.m3u8');
   const segment = join(work, 'seg_%03d.ts');
-
-  // 1280x720 -> 854x480 is the exact family of input that previously produced
-  // the broken 853x480 output when force_original_aspect_ratio was combined with -2.
   run(ffmpeg, [
     '-y', '-hide_banner', '-loglevel', 'error',
     '-f', 'lavfi', '-i', 'testsrc2=size=1280x720:rate=30:duration=2',
@@ -72,8 +99,7 @@ try {
   ], 'Тестовый HLS encode');
 
   const probe = run(ffprobe, [
-    '-v', 'error',
-    '-select_streams', 'v:0',
+    '-v', 'error', '-select_streams', 'v:0',
     '-show_entries', 'stream=width,height,pix_fmt,codec_name',
     '-of', 'default=noprint_wrappers=1',
     playlist
@@ -81,10 +107,13 @@ try {
 
   assertIncludes(probe, 'width=854', 'Ширина тестового 480p');
   assertIncludes(probe, 'height=480', 'Высота тестового 480p');
-  console.log('✓ тест 1280×720 → 854×480 HLS прошёл');
-  console.log('✓ нечётная ширина 853 больше не воспроизводится');
+  console.log('\n✓ тест 1280×720 → 854×480 HLS прошёл');
 } finally {
   rmSync(work, { recursive: true, force: true });
 }
 
+console.log(`\nРекомендация NekoStream: VIDEO_ENCODER=auto → ${recommended}`);
+console.log(recommended === 'libx264'
+  ? 'TRANSCODE_WORKERS=auto даст 1 worker, чтобы не жарить CPU.'
+  : 'TRANSCODE_WORKERS=auto даст до 2 параллельных GPU workers. При сбое GPU включится сериализованный CPU fallback.');
 console.log('\nFFmpeg готов к работе с NekoStream.');

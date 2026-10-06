@@ -100,6 +100,8 @@ type VideoT = {
   original_video_url?: string;
   hls_master_url?: string;
   thumbnail_url: string;
+  thumbnail_source?: 'auto' | 'upload' | 'video';
+  thumbnail_time_seconds?: number | null;
   category: string;
   views: number;
   likes: number;
@@ -1441,17 +1443,22 @@ async function inspectVideo(file: File): Promise<VideoMeta> {
 function stageLabel(stage?: string) {
   if (!stage) return '—';
   if (stage === 'queued') return 'В очереди';
+  if (stage === 'starting') return 'Запуск worker';
   if (stage === 'probe') return 'Проверка медиа';
+  if (stage === 'thumbnails') return 'Кадры обложки';
   if (stage.startsWith('transcode-')) return `Кодирование ${stage.replace('transcode-', '')}`;
   if (stage === 'packaging') return 'Сборка HLS';
   if (stage === 'ready') return 'Готово';
   if (stage === 'source-only') return 'Исходное качество';
   if (stage === 'failed') return 'Ошибка обработки';
+  if (stage === 'cancel-requested') return 'Отмена…';
+  if (stage === 'cancelled') return 'Отменено';
   return stage;
 }
 
 function StudioPage() {
   const [analytics, setAnalytics] = useState<any>(null);
+  const [transcoderInfo, setTranscoderInfo] = useState<any>(null);
   const [videos, setVideos] = useState<VideoT[]>([]);
   const [categories, setCategories] = useState<CategoryT[]>([]);
   const [defaultTag, setDefaultTag] = useState('NekoStream');
@@ -1468,13 +1475,15 @@ function StudioPage() {
   const [remoteUrl, setRemoteUrl] = useState('');
   const [latestId, setLatestId] = useState('');
   const [editing, setEditing] = useState<VideoT | null>(null);
+  const [thumbnailVideo, setThumbnailVideo] = useState<VideoT | null>(null);
   const videoInput = useRef<HTMLInputElement | null>(null);
 
-  const load = () => Promise.all([api('/api/studio/analytics'), api('/api/studio/videos'), api('/api/meta/categories')]).then(([a, b, meta]: any) => {
+  const load = () => Promise.all([api('/api/studio/analytics'), api('/api/studio/videos'), api('/api/meta/categories'), api('/api/studio/transcoder')]).then(([a, b, meta, transcoder]: any) => {
     const incomingDefaultTag = meta.defaultTag || 'NekoStream';
     setAnalytics(a.totals);
     setVideos(b.videos);
     setCategories(meta.categories);
+    setTranscoderInfo(transcoder);
     setDefaultTag(incomingDefaultTag);
     return incomingDefaultTag;
   });
@@ -1657,6 +1666,18 @@ function StudioPage() {
     }
   };
 
+  const cancelProcessing = async (video: VideoT) => {
+    if (!video.job?.id) return;
+    setNotice('');
+    try {
+      await api(`/api/studio/processing/${video.job.id}/cancel`, { method: 'POST' });
+      setNotice(`Для «${video.title}» запрошена отмена обработки. Исходный файл останется доступен.`);
+      await load();
+    } catch (error: any) {
+      setNotice(error.message || 'Не удалось отменить обработку.');
+    }
+  };
+
   const isBusy = phase === 'checking' || phase === 'uploading';
   const phaseTitle = { idle: 'Ожидаем файл', checking: 'Проверяем файл', ready: 'Файл готов к загрузке', uploading: 'Передаём частями', queued: 'Принято в очередь', success: 'Видео опубликовано', error: 'Нужна проверка' }[phase];
   const step = (name: string, state: 'done' | 'active' | 'todo') => <div className={`upload-step ${state}`}><span>{state === 'done' ? <CheckCircle2 /> : state === 'active' ? <LoaderCircle /> : <span className="step-dot" />}</span><b>{name}</b></div>;
@@ -1669,7 +1690,8 @@ function StudioPage() {
   };
 
   return <div className="page studio-page">
-    <SectionTitle icon={<BarChart3 />} title="Creator Studio" sub="Загрузка, честная очередь обработки, метаданные и аналитика" />
+    <SectionTitle icon={<BarChart3 />} title="Creator Studio" sub="Загрузка, очередь, обложки из видео и аппаратное кодирование" />
+    {transcoderInfo && <div className="transcoder-runtime"><span className={transcoderInfo.encoderKind === 'gpu' ? 'runtime-chip gpu' : 'runtime-chip cpu'}>{transcoderInfo.encoderKind === 'gpu' ? 'GPU' : 'CPU'}</span><div><strong>{transcoderInfo.ready ? transcoderInfo.encoderLabel : 'Инициализация транскодера…'}</strong><span>{transcoderInfo.workers} worker{transcoderInfo.workers === 1 ? '' : 's'} · VIDEO_ENCODER={transcoderInfo.requestedEncoder}</span></div></div>}
     {analytics && <div className="stat-grid"><Stat n={analytics.views} label="Просмотры" /><Stat n={analytics.followers} label="Подписчики" /><Stat n={analytics.watch_seconds} label="Секунд просмотра" /><Stat n={Math.round(analytics.avg_completion * 100) + '%'} label="Среднее досматривание" /></div>}
     <div className="studio-grid studio-grid-modern">
       <section className="panel upload-panel">
@@ -1691,11 +1713,46 @@ function StudioPage() {
         </form>
       </section>
       <section className="panel studio-videos-panel">
-        <div className="panel-heading"><div><h2>Мои видео</h2><p>{videos.length ? `${videos.length} видео · обработка обновляется автоматически` : 'После загрузки видео появится здесь'}</p></div><button className="icon-btn" onClick={() => load()}><RefreshCw /></button></div>
-        <div className="studio-list modern-list">{videos.length ? videos.map(v => <div className={latestId === v.id ? 'studio-video-row just-uploaded' : 'studio-video-row'} key={v.id}><Link to={v.status === 'published' ? `/video/${v.id}` : '#'}><SafeThumb src={v.thumbnail_url} alt={`Обложка: ${v.title}`} /></Link><div className="studio-video-copy"><strong>{v.title}</strong><span>{fmt(v.views)} просмотров · {v.category}</span><div className="studio-video-badges"><em className={`video-status ${v.status || 'published'}`}>{v.status === 'processing' ? 'Обработка' : v.status === 'blocked' ? 'Заблокировано' : v.status === 'draft' ? 'Черновик' : 'Готово'}</em><em>{stageLabel(v.processing_stage || v.job?.stage)}</em>{v.queuePosition && <em>очередь #{v.queuePosition}</em>}{latestId === v.id && <em className="new-badge">только что</em>}</div>{(v.status === 'processing' || v.job?.status === 'processing' || v.job?.status === 'queued') && <div className="job-progress"><div><span>{stageLabel(v.job?.stage || v.processing_stage)}</span><b>{v.job?.progress ?? v.processing_progress ?? 0}%</b></div><div className="progress-track"><span style={{ width: `${v.job?.progress ?? v.processing_progress ?? 0}%` }} /></div></div>}{v.processing_error && <small className="processing-warning">{v.processing_error}</small>}<div className="studio-row-actions">{v.status === 'published' && <Link to={`/video/${v.id}`}>Смотреть</Link>}{v.status === 'published' && <Link to={`/studio/videos/${v.id}/analytics`}><BarChart3 />Статистика</Link>}{v.status === 'published' && v.original_video_url?.startsWith('/uploads/') && <button onClick={() => reprocess(v)}><RefreshCw />Пересобрать качества/обложку</button>}<button onClick={() => setEditing(v)}><Edit3 />Метаданные</button></div></div></div>) : <div className="studio-empty"><Video /><strong>Пока ни одного видео</strong><span>Выбери файл слева. После передачи увидишь очередь и ход обработки.</span></div>}</div>
+        <div className="panel-heading"><div><h2>Мои видео</h2><p>{videos.length ? `${videos.length} видео · очередь, энкодер и история обновляются автоматически` : 'После загрузки видео появится здесь'}</p></div><button className="icon-btn" onClick={() => load()}><RefreshCw /></button></div>
+        <div className="studio-list modern-list">{videos.length ? videos.map(v => {
+          const activeJob = v.job && ['queued', 'processing'].includes(v.job.status);
+          const canRetry = v.original_video_url?.startsWith('/uploads/') && (!v.job || ['failed', 'cancelled'].includes(v.job.status) || v.processing_stage === 'source-only' || v.processing_stage === 'cancelled');
+          return <div className={latestId === v.id ? 'studio-video-row just-uploaded' : 'studio-video-row'} key={v.id}>
+            <Link to={v.status === 'published' ? `/video/${v.id}` : '#'}><SafeThumb src={v.thumbnail_url} alt={`Обложка: ${v.title}`} /></Link>
+            <div className="studio-video-copy">
+              <strong>{v.title}</strong>
+              <span>{fmt(v.views)} просмотров · {v.category}</span>
+              <div className="studio-video-badges">
+                <em className={`video-status ${v.status || 'published'}`}>{v.status === 'processing' ? 'Обработка' : v.status === 'blocked' ? 'Заблокировано' : v.status === 'draft' ? 'Черновик' : 'Готово'}</em>
+                <em>{stageLabel(v.processing_stage || v.job?.stage)}</em>
+                {v.queuePosition && <em>очередь #{v.queuePosition}</em>}
+                {v.job?.encoder_name && <em className={v.job.encoder_kind === 'gpu' ? 'encoder-badge gpu' : 'encoder-badge cpu'}>{v.job.encoder_kind === 'gpu' ? 'GPU' : 'CPU'} · {v.job.encoder_name}</em>}
+                {v.job?.fallback_used ? <em className="fallback-badge">GPU → CPU fallback</em> : null}
+                {latestId === v.id && <em className="new-badge">только что</em>}
+              </div>
+              {activeJob && <div className="job-progress"><div><span>{v.job?.cancel_requested ? 'Отмена запрошена…' : stageLabel(v.job?.stage || v.processing_stage)}</span><b>{v.job?.progress ?? v.processing_progress ?? 0}%</b></div><div className="progress-track"><span style={{ width: `${v.job?.progress ?? v.processing_progress ?? 0}%` }} /></div></div>}
+              {v.processing_error && <small className="processing-warning">{v.processing_error}</small>}
+              {v.job && <details className="job-history"><summary>История обработки · попыток {v.job.attempts || 0}</summary><div className="job-history-body">
+                {v.job.error && <div className="job-friendly-error"><AlertTriangle /><span>{v.job.error}</span></div>}
+                {v.job.technical_error && <details className="job-tech-error"><summary>Техническая ошибка FFmpeg</summary><pre>{v.job.technical_error}</pre></details>}
+                {(v.job.history || []).length ? <div className="job-event-list">{v.job.history.map((event: any) => <div key={event.id}><span className={`job-event-dot ${event.event_type}`} /><div><b>{stageLabel(event.stage) || event.event_type}</b><p>{event.message || event.event_type}</p><small>{new Date(event.created_at).toLocaleString('ru')}</small></div><em>{event.progress}%</em></div>)}</div> : <span className="muted">История появится после запуска обработки.</span>}
+              </div></details>}
+              <div className="studio-row-actions">
+                {v.status === 'published' && <Link to={`/video/${v.id}`}>Смотреть</Link>}
+                {v.status === 'published' && <Link to={`/studio/videos/${v.id}/analytics`}><BarChart3 />Статистика</Link>}
+                {v.original_video_url?.startsWith('/uploads/') && <button disabled={activeJob} title={activeJob ? 'Кадры можно выбирать после завершения обработки' : undefined} onClick={() => setThumbnailVideo(v)}><ImageIcon />{activeJob ? 'Кадры после обработки' : 'Обложка из видео'}</button>}
+                {activeJob && <button className="danger-ghost" onClick={() => void cancelProcessing(v)}><X />Отменить обработку</button>}
+                {canRetry && <button onClick={() => reprocess(v)}><RefreshCw />Повторить обработку</button>}
+                {v.status === 'published' && v.original_video_url?.startsWith('/uploads/') && !activeJob && !canRetry && <button onClick={() => reprocess(v)}><RefreshCw />Пересобрать качества</button>}
+                <button onClick={() => setEditing(v)}><Edit3 />Метаданные</button>
+              </div>
+            </div>
+          </div>;
+        }) : <div className="studio-empty"><Video /><strong>Пока ни одного видео</strong><span>Выбери файл слева. После передачи увидишь очередь и ход обработки.</span></div>}</div>
       </section>
     </div>
     {editing && <StudioEditModal video={editing} categories={categories} onClose={() => setEditing(null)} onSaved={async () => { setEditing(null); await load(); }} />}
+    {thumbnailVideo && <ThumbnailStudioModal video={thumbnailVideo} onClose={() => setThumbnailVideo(null)} onSaved={async () => { await load(); }} />}
   </div>;
 }
 
@@ -1710,6 +1767,47 @@ function StudioEditModal({ video, categories, onClose, onSaved }: { video: Video
     } catch (e: any) { setError(e.message); }
   };
   return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><div className="modal-card"><div className="panel-heading"><div><h2>Метаданные видео</h2><p>Название, категория, видимость и теги можно менять без повторной загрузки.</p></div><button className="icon-btn" onClick={onClose}><X /></button></div>{error && <ErrorBox message={error} />}<form className="form-grid" onSubmit={save}><label className="full field">Название<input name="title" defaultValue={video.title} required /></label><label className="field">Категория<select name="category" defaultValue={video.category}>{(categories.length ? categories.map(c => c.name) : fallbackCategories).map(c => <option key={c}>{c}</option>)}</select></label><label className="field">Видимость<select name="visibility" defaultValue={video.visibility || 'public'}><option value="public">Публичное</option><option value="unlisted">По ссылке</option><option value="private">Приватное</option></select></label><label className="full field">Теги<input value={tagText} onChange={e => setTagText(e.target.value)} /></label><label className="full field">Описание<textarea name="description" rows={6} defaultValue={video.description} /></label><button className="primary full"><Save />Сохранить изменения</button></form></div></div>;
+}
+
+
+function ThumbnailStudioModal({ video, onClose, onSaved }: { video: VideoT; onClose: () => void; onSaved: () => Promise<void> }) {
+  const [data, setData] = useState<any>(null);
+  const [selected, setSelected] = useState('');
+  const [timestamp, setTimestamp] = useState(Math.max(0, Math.round((video.duration_seconds || 0) * .5)));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const loadThumbs = async () => {
+    const result = await api(`/api/studio/videos/${video.id}/thumbnails`);
+    setData(result);
+    const current = result.candidates?.find((candidate: any) => candidate.url === result.video.thumbnail_url);
+    if (current) setSelected(current.id);
+  };
+  useEffect(() => { loadThumbs().catch((e: any) => setError(e.message)); }, [video.id]);
+  const choose = async () => {
+    if (!selected) return;
+    setBusy(true); setError('');
+    try {
+      await api(`/api/studio/videos/${video.id}/thumbnail`, { method: 'PATCH', body: JSON.stringify({ candidateId: selected }) });
+      await loadThumbs(); await onSaved();
+    } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+  };
+  const generate = async (selectNow = false) => {
+    setBusy(true); setError('');
+    try {
+      const result: any = await api(`/api/studio/videos/${video.id}/thumbnails/generate`, { method: 'POST', body: JSON.stringify({ timestamp: Number(timestamp) || 0, select: selectNow }) });
+      await loadThumbs();
+      if (result.candidate?.id) setSelected(result.candidate.id);
+      if (selectNow) await onSaved();
+    } catch (e: any) { setError(e.message); } finally { setBusy(false); }
+  };
+  return <div className="modal-backdrop" onMouseDown={e => { if (e.target === e.currentTarget) onClose(); }}><section className="modal-card thumbnail-studio-modal">
+    <div className="panel-heading"><div><h2>Обложка из видео</h2><p>Выбери один из кадров NekoStream или создай кадр с точного момента.</p></div><button className="icon-btn" onClick={onClose}><X /></button></div>
+    {error && <ErrorBox message={error} />}
+    <div className="thumbnail-current"><SafeThumb src={data?.video?.thumbnail_url || video.thumbnail_url} alt="Текущая обложка" /><div><span>Текущая обложка</span><strong>{data?.video?.thumbnail_source === 'upload' ? 'Загружена вручную' : data?.video?.thumbnail_source === 'video' ? `Кадр ${clock(data?.video?.thumbnail_time_seconds || 0)}` : 'Автоматический кадр'}</strong></div></div>
+    <div className="thumbnail-candidate-grid">{data?.candidates?.length ? data.candidates.map((candidate: any) => <button type="button" className={selected === candidate.id ? 'thumbnail-candidate selected' : 'thumbnail-candidate'} key={candidate.id} onClick={() => setSelected(candidate.id)}><SafeThumb src={candidate.url} alt={`Кадр ${clock(candidate.time_seconds)}`} /><span>{candidate.kind === 'manual' ? 'Ручной' : 'Авто'} · {clock(candidate.time_seconds)}</span>{selected === candidate.id && <CheckCircle2 />}</button>) : <div className="empty">Кадры появятся после стадии «Кадры обложки». Можно создать свой кадр прямо сейчас.</div>}</div>
+    <div className="thumbnail-timestamp"><label>Момент видео, секунд<input type="number" min={0} max={Math.max(0, (video.duration_seconds || 0) - .1)} step="0.1" value={timestamp} onChange={e => setTimestamp(Number(e.target.value))} /></label><span>{clock(timestamp)}</span><button disabled={busy} onClick={() => void generate(false)}><Camera />Создать кадр</button><button className="primary" disabled={busy} onClick={() => void generate(true)}><ImageIcon />Создать и установить</button></div>
+    <div className="modal-actions"><button onClick={onClose}>Закрыть</button><button className="primary" disabled={!selected || busy} onClick={() => void choose()}>{busy ? <LoaderCircle className="spin" /> : <Save />}Использовать выбранный кадр</button></div>
+  </section></div>;
 }
 
 
@@ -2023,6 +2121,7 @@ function AdminPage() {
   const role = async (id: string, value: string) => { await api(`/api/admin/users/${id}/role`, { method: 'PATCH', body: JSON.stringify({ role: value }) }); await load(); };
   const ban = async (id: string) => { await api(`/api/admin/users/${id}/ban`, { method: 'PATCH' }); await load(); };
   const retry = async (id: string) => { await api(`/api/admin/processing/${id}/retry`, { method: 'POST' }); await load(); };
+  const cancelAdminJob = async (id: string) => { await api(`/api/admin/processing/${id}/cancel`, { method: 'POST' }); await load(); };
   const createCategory = async (event: FormEvent) => { event.preventDefault(); if (!newCategory.trim()) return; await api('/api/admin/categories', { method: 'POST', body: JSON.stringify({ name: newCategory, description: '' }) }); setNewCategory(''); await load(); };
   const toggleCategory = async (category: any) => { await api(`/api/admin/categories/${category.id}`, { method: 'PATCH', body: JSON.stringify({ name: category.name, description: category.description || '', active: !category.active }) }); await load(); };
   const openBug = async (id: string) => {
@@ -2041,7 +2140,7 @@ function AdminPage() {
   };
   return <div className="page"><SectionTitle icon={<Crown />} title="Администрация" sub="Права, баг-репорты, очередь обработки, категории и аудит." />{stats && <div className="stat-grid"><Stat n={stats.users} label="Пользователи" /><Stat n={stats.videos} label="Видео" /><Stat n={stats.views} label="Просмотры" /><Stat n={stats.reports} label="Жалобы" /><Stat n={stats.bugs} label="Баги" /><Stat n={stats.queued} label="В очереди" /><Stat n={stats.processing} label="Кодируется" /></div>}
     <section className="panel"><div className="panel-heading"><div><h2>Баг-репорты</h2><p>Нажми «Подробнее», чтобы увидеть шаги, окружение, устройство и ответить пользователю.</p></div></div><div className="table-wrap"><table><thead><tr><th>Важность</th><th>Проблема</th><th>Автор</th><th>Устройство</th><th>Статус</th><th>Дата</th><th></th></tr></thead><tbody>{bugs.map(bug => <tr key={bug.id}><td><span className={`severity ${bug.severity}`}>{bug.severity}</span></td><td><b>{bug.title}</b><small>{bug.description}</small></td><td>{bug.reporter_name}<small>@{bug.reporter_username}</small></td><td><span className="device-summary">{bugDeviceSummary(bug.client_context)}</span></td><td><span className={`bug-status ${bug.status}`}>{bug.status}</span></td><td>{date(bug.created_at)}</td><td><button onClick={() => void openBug(bug.id)}>Подробнее</button></td></tr>)}</tbody></table></div>{!bugs.length && <div className="empty">Баг-репортов пока нет. Подозрительно спокойно.</div>}</section>
-    <section className="panel"><h2>Очередь обработки</h2><div className="table-wrap"><table><thead><tr><th>Видео</th><th>Автор</th><th>Статус</th><th>Стадия</th><th>Прогресс</th><th></th></tr></thead><tbody>{jobs.map(job => <tr key={job.id}><td>{job.title}</td><td>{job.creator_name}</td><td>{job.status}</td><td>{stageLabel(job.stage)}</td><td>{job.progress}%</td><td>{job.status === 'failed' && <button onClick={() => retry(job.id)}>Повторить</button>}</td></tr>)}</tbody></table></div></section>
+    <section className="panel"><h2>Очередь обработки</h2><div className="table-wrap"><table><thead><tr><th>Видео</th><th>Автор</th><th>Статус</th><th>Стадия</th><th>Энкодер</th><th>Прогресс</th><th></th></tr></thead><tbody>{jobs.map(job => <tr key={job.id}><td>{job.title}</td><td>{job.creator_name}</td><td>{job.status}</td><td>{stageLabel(job.stage)}</td><td>{job.encoder_name ? `${job.encoder_kind === 'gpu' ? 'GPU' : 'CPU'} · ${job.encoder_name}${job.fallback_used ? ' (fallback)' : ''}` : '—'}</td><td>{job.progress}%</td><td><div className="table-actions">{['queued','processing'].includes(job.status) && <button onClick={() => cancelAdminJob(job.id)}>Отменить</button>}{['failed','cancelled'].includes(job.status) && <button onClick={() => retry(job.id)}>Повторить</button>}</div></td></tr>)}</tbody></table></div></section>
     <section className="panel"><h2>Категории</h2><form className="inline-create" onSubmit={createCategory}><input value={newCategory} onChange={e => setNewCategory(e.target.value)} placeholder="Новая категория" /><button className="primary">Добавить</button></form><div className="category-admin-list">{categories.map(category => <div key={category.id}><div><strong>{category.name}</strong><span>{category.description}</span></div><button className={category.active ? 'secondary' : 'primary'} onClick={() => toggleCategory(category)}>{category.active ? 'Отключить' : 'Включить'}</button></div>)}</div></section>
     <section className="panel"><h2>Пользователи и роли</h2><div className="table-wrap"><table><thead><tr><th>Пользователь</th><th>Email</th><th>Роль</th><th>Состояние</th><th>Действия</th></tr></thead><tbody>{users.map(u => <tr key={u.id}><td><b>{u.display_name}</b><small>@{u.username}</small></td><td>{u.email}</td><td><select value={u.role} onChange={e => role(u.id, e.target.value)}><option value="user">user</option><option value="moderator">moderator</option><option value="admin">admin</option></select></td><td>{u.banned_at ? <span className="danger">BAN</span> : 'active'}</td><td><button onClick={() => ban(u.id)}>{u.banned_at ? 'Разбанить' : 'Забанить'}</button></td></tr>)}</tbody></table></div></section>
     <section className="panel"><h2>Audit log</h2><div className="audit-list">{logs.map(log => <div key={log.id}><b>{log.actor_name}</b><code>{log.action}</code><span>{log.target_type}:{log.target_id.slice(0, 8)}</span><small>{date(log.created_at)}</small></div>)}</div></section>

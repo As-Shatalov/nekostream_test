@@ -114,13 +114,40 @@ CREATE TABLE IF NOT EXISTS processing_jobs (
   priority INTEGER NOT NULL DEFAULT 0,
   attempts INTEGER NOT NULL DEFAULT 0,
   worker_id TEXT,
+  encoder_name TEXT NOT NULL DEFAULT '',
+  encoder_kind TEXT NOT NULL DEFAULT '',
+  fallback_used INTEGER NOT NULL DEFAULT 0,
+  cancel_requested INTEGER NOT NULL DEFAULT 0,
   error TEXT,
+  technical_error TEXT NOT NULL DEFAULT '',
   queued_at TEXT NOT NULL,
   started_at TEXT,
   completed_at TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_processing_jobs_queue ON processing_jobs(status, priority DESC, queued_at ASC);
 CREATE INDEX IF NOT EXISTS idx_processing_jobs_creator ON processing_jobs(creator_id, status, queued_at ASC);
+
+CREATE TABLE IF NOT EXISTS processing_job_events (
+  id TEXT PRIMARY KEY,
+  job_id TEXT NOT NULL REFERENCES processing_jobs(id) ON DELETE CASCADE,
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  event_type TEXT NOT NULL,
+  stage TEXT NOT NULL DEFAULT '',
+  progress INTEGER NOT NULL DEFAULT 0,
+  message TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_processing_job_events_job ON processing_job_events(job_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS video_thumbnail_candidates (
+  id TEXT PRIMARY KEY,
+  video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+  time_seconds REAL NOT NULL DEFAULT 0,
+  url TEXT NOT NULL,
+  kind TEXT NOT NULL DEFAULT 'auto' CHECK(kind IN ('auto','manual')),
+  created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_thumbnail_candidates_video ON video_thumbnail_candidates(video_id, time_seconds ASC);
 
 CREATE TABLE IF NOT EXISTS upload_sessions (
   id TEXT PRIMARY KEY,
@@ -414,6 +441,13 @@ addColumn('videos', "moderated_by TEXT");
 addColumn('videos', "moderated_at TEXT");
 addColumn('videos', "pre_moderation_status TEXT NOT NULL DEFAULT ''");
 addColumn('videos', "pre_moderation_visibility TEXT NOT NULL DEFAULT ''");
+addColumn('videos', "thumbnail_source TEXT NOT NULL DEFAULT 'auto'");
+addColumn('videos', 'thumbnail_time_seconds REAL');
+addColumn('processing_jobs', "encoder_name TEXT NOT NULL DEFAULT ''");
+addColumn('processing_jobs', "encoder_kind TEXT NOT NULL DEFAULT ''");
+addColumn('processing_jobs', "fallback_used INTEGER NOT NULL DEFAULT 0");
+addColumn('processing_jobs', "cancel_requested INTEGER NOT NULL DEFAULT 0");
+addColumn('processing_jobs', "technical_error TEXT NOT NULL DEFAULT ''");
 addColumn('notifications', 'actor_id TEXT');
 addColumn('notifications', 'target_type TEXT');
 addColumn('notifications', 'target_id TEXT');
