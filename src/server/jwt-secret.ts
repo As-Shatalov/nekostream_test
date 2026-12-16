@@ -4,7 +4,7 @@ import { randomBytes } from 'node:crypto';
 const LEGACY_DEVELOPMENT_SECRET = 'dev-only-change-this-secret-please-32chars';
 const MIN_SECRET_LENGTH = 32;
 
-type JwtEnvironment = Pick<NodeJS.ProcessEnv, 'JWT_SECRET' | 'NODE_ENV'>;
+type JwtEnvironment = Partial<Pick<NodeJS.ProcessEnv, 'JWT_SECRET' | 'NODE_ENV'>>;
 
 export type JwtSecretResolution = {
   key: Uint8Array;
