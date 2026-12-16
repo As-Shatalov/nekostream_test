@@ -162,6 +162,30 @@ export function phoneRegionHint(phoneE164: string): PhoneRegionHint {
   return { suggestedRegion: 'UNASSIGNED', numberingCode: null, ambiguous: true, verified: false };
 }
 
+// EU member state ISO 3166-1 alpha-2 codes. This maps the country of the
+// PHONE NUMBER after verification; residence and lawful data location require
+// separate evidence and policy checks.
+const EU_COUNTRIES = new Set([
+  'AT', 'BE', 'BG', 'HR', 'CY', 'CZ', 'DK', 'EE', 'FI', 'FR', 'DE', 'GR',
+  'HU', 'IE', 'IT', 'LV', 'LT', 'LU', 'MT', 'NL', 'PL', 'PT', 'RO', 'SK',
+  'SI', 'ES', 'SE'
+]);
+
+/**
+ * Used only once a trusted phone parser has resolved the full calling plan
+ * and the user has passed number ownership verification (SMS, etc.).
+ *
+ * A verified number's country is NOT proof of country of residence.
+ */
+export function verifiedPhoneCountryHint(countryIso2: string, ownershipVerified: boolean): HomeRegion {
+  if (!ownershipVerified) return 'UNASSIGNED';
+  const country = countryIso2.trim().toUpperCase();
+  if (!/^[A-Z]{2}$/.test(country) || ['ZZ', 'XX'].includes(country)) return 'UNASSIGNED';
+  if (country === 'RU') return 'RU';
+  if (EU_COUNTRIES.has(country)) return 'EU';
+  return 'OTHER';
+}
+
 export function evaluateRegionMode(mode: RegionMode, method: string): 'allow' | 'read_only' | 'disabled' {
   if (mode === 'disabled') return 'disabled';
   if (mode === 'read_only' && !['GET', 'HEAD', 'OPTIONS'].includes(method.toUpperCase())) {
