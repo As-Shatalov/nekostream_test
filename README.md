@@ -170,6 +170,16 @@ FFPROBE_PATH=C:\ffmpeg\bin\ffprobe.exe
 
 ## Первый запуск
 
+> **Безопасность (6.6.1-a):** перед запуском создай собственный `JWT_SECRET`, особенно если открываешь NekoStream в сеть. Команда для Windows PowerShell:
+>
+> ```powershell
+> node -e "console.log(require('node:crypto').randomBytes(48).toString('base64url'))"
+> ```
+>
+> Вставь полученное значение в `.env` после `JWT_SECRET=`. **Не публикуй этот ключ**. В production (`NODE_ENV=production`) сервер откажется запускаться без ключа. В development без ключа создаётся случайный временный ключ: после перезапуска потребуется войти заново.
+>
+> Подробнее: [настройка и ротация JWT-ключа](docs/SECURITY_JWT.md).
+
 ```powershell
 cd G:\Site\nekostream
 npm install

@@ -2,12 +2,12 @@ import 'dotenv/config';
 import type { NextFunction, Request, Response } from 'express';
 import { jwtVerify, SignJWT } from 'jose';
 import { db, publicUser } from './db.ts';
+import { resolveJwtSecret } from './jwt-secret.ts';
 
-const rawSecret = process.env.JWT_SECRET || 'dev-only-change-this-secret-please-32chars';
-if (process.env.NODE_ENV === 'production' && rawSecret.length < 32) {
-  throw new Error('JWT_SECRET must contain at least 32 characters in production');
+const { key: secret, ephemeral } = resolveJwtSecret();
+if (ephemeral) {
+  console.warn('[security] JWT_SECRET is not configured. Using a random, in-memory development key; sessions will expire on server restart. Set JWT_SECRET in .env to persist logins.');
 }
-const secret = new TextEncoder().encode(rawSecret);
 
 export async function signUser(userId: string) {
   return new SignJWT({ sub: userId, typ: 'session' })
