@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { DatabaseSync } from 'node:sqlite';
 import {
   DEFAULT_RECOMMENDATIONS, effectiveAccountRegion, evaluateRegionMode,
-  inheritedRecommendations, phoneRegionHint, scoreRecommendation,
+  inheritedRecommendations, phoneRegionHint, verifiedPhoneCountryHint, scoreRecommendation,
   validateRecommendationOverride
 } from '../src/server/region-policy.ts';
 import {
@@ -104,6 +104,16 @@ test('phone prefixes are only unverified hints; +7 and +1 are ambiguous', () => 
   assert.equal(phoneRegionHint('+81234567890').suggestedRegion,'OTHER');
   assert.equal(phoneRegionHint('89991234567').suggestedRegion,'UNASSIGNED');
   assert.equal(phoneRegionHint('+999123').suggestedRegion,'UNASSIGNED');
+});
+
+test('verified full-number country hint can distinguish RU from KZ, without inferring residence', () => {
+  assert.equal(verifiedPhoneCountryHint('RU', true), 'RU');
+  assert.equal(verifiedPhoneCountryHint('KZ', true), 'OTHER');
+  assert.equal(verifiedPhoneCountryHint('DE', true), 'EU');
+  assert.equal(verifiedPhoneCountryHint('FR', true), 'EU');
+  assert.equal(verifiedPhoneCountryHint('GB', true), 'OTHER');
+  assert.equal(verifiedPhoneCountryHint('RU', false), 'UNASSIGNED');
+  assert.equal(verifiedPhoneCountryHint('ZZ', true), 'UNASSIGNED');
 });
 
 test('service modes can be represented without immediately enforcing region shutdown', () => {
