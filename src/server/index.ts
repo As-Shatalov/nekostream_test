@@ -17,6 +17,8 @@ import { canViewPlaylistVideo, playlistSummaryColumns, playlistVideoRowsQuery } 
 import { looksLikeImage, looksLikeImageBuffer, looksLikeVideo } from './file-signatures.ts';
 import { withUploadSessionLock } from './upload-session-lock.ts';
 import { ChunkUploadError, storeUploadChunk } from './upload-chunks.ts';
+import { effectiveAccountRegion, isRegionCode, scoreRecommendation } from './region-policy.ts';
+import { listRegionPolicies, listVideoRegionRules, recommendationSettingsForRegion, updateRegionPolicy, updateVideoRegionRule } from './region-store.ts';
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
@@ -342,16 +344,6 @@ function assertCategory(name: string) {
   return row.name as string;
 }
 
-function recommendationScore(v: any, affinities: Set<string>, followedCreators: Set<string>) {
-  const ageHours = Math.max(1, (Date.now() - new Date(v.published_at).getTime()) / 3_600_000);
-  const recency = Math.exp(-ageHours / 96) * 2.2;
-  const popularity = Math.log10(Number(v.views) + 10) / 3;
-  const engagement = (Number(v.likes) + Number(v.favorites_count) * 1.4 + Number(v.comments_count) * 1.8) / Math.max(100, Number(v.views));
-  const affinity = affinities.has(v.category) ? 0.9 : 0;
-  const followed = followedCreators.has(v.creator_id) ? 1.4 : 0;
-  return recency + popularity + engagement + affinity + followed;
-}
-
 function safeUploadExtension(file: Express.Multer.File) {
   const original = extname(file.originalname).toLowerCase();
   if (file.fieldname === 'video') {
@@ -457,8 +449,12 @@ app.get('/api/videos', async (req, res) => {
     const follows = db.prepare('SELECT creator_id FROM follows WHERE follower_id=?').all(user.id) as any[];
     follows.forEach(row => followedCreators.add(row.creator_id));
   }
+  // GLOBAL is the legacy default. A verified regional account can use its
+  // own weights; until then no phone prefix changes anyone's feed.
+  const region = effectiveAccountRegion(user);
+  const weights = recommendationSettingsForRegion(db, region);
   const videos = rows.map(video => {
-    const score = recommendationScore(video, affinities, followedCreators);
+    const score = scoreRecommendation(video, affinities, followedCreators, weights);
     const why = followedCreators.has(video.creator_id)
       ? 'Автор из ваших подписок'
       : affinities.has(video.category)
@@ -1960,6 +1956,62 @@ app.patch('/api/mod/videos/:id', ...requireRole('moderator', 'admin'), (req, res
     }).parse(req.body);
     const video = applyVideoModeration(actor, routeParam(req, 'id'), data.action, data.reason);
     res.json({ video });
+  } catch (error) { fail(res, error); }
+});
+
+// Region control plane: policies are stored, but service/CDN shutdown is NOT
+// enforced by this single-server installation (see docs/REGIONS.md).
+app.get('/api/admin/regions', ...requireRole('admin'), (_req, res) => {
+  res.json({ regions: listRegionPolicies(db), serviceEnforcementActive: false, phoneVerificationActive: false });
+});
+app.patch('/api/admin/regions/:code', ...requireRole('admin'), (req, res) => {
+  try {
+    const code = routeParam(req, 'code');
+    if (!isRegionCode(code)) return res.status(404).json({ error: 'Регион не найден' });
+    const data = z.object({
+      serviceMode: z.enum(['active', 'read_only', 'disabled']).optional(),
+      recommendationOverride: z.object({
+        recencyFactor: z.number().optional(),
+        recencyHours: z.number().optional(),
+        popularityDivisor: z.number().optional(),
+        engagementFactor: z.number().optional(),
+        affinityBonus: z.number().optional(),
+        followBonus: z.number().optional()
+      }).strict().optional()
+    }).strict().parse(req.body);
+    const actor = (req as any).user;
+    const region = updateRegionPolicy(db, code, data, actor.id);
+    audit(actor.id, 'admin.region.policy', 'region', code, {
+      serviceMode: region.serviceMode, recommendationOverride: region.recommendationOverride,
+      serviceEnforcementActive: false
+    });
+    res.json({ region, serviceEnforcementActive: false });
+  } catch (error) { fail(res, error); }
+});
+app.get('/api/admin/videos/:id/regions', ...requireRole('admin'), (req, res) => {
+  const videoId = routeParam(req, 'id');
+  const video = db.prepare('SELECT id,title FROM videos WHERE id=?').get(videoId);
+  if (!video) return res.status(404).json({ error: 'Видео не найдено' });
+  res.json({ video, regions: listVideoRegionRules(db, videoId), enforcementActive: false });
+});
+app.put('/api/admin/videos/:id/regions/:code', ...requireRole('admin'), (req, res) => {
+  try {
+    const code = routeParam(req, 'code');
+    if (!isRegionCode(code)) return res.status(404).json({ error: 'Регион не найден' });
+    const videoId = routeParam(req, 'id');
+    if (!db.prepare('SELECT id FROM videos WHERE id=?').get(videoId)) {
+      return res.status(404).json({ error: 'Видео не найдено' });
+    }
+    const data = z.object({
+      mode: z.enum(['inherit', 'hidden', 'blocked']),
+      reason: z.string().max(500).default('')
+    }).strict().parse(req.body);
+    const actor = (req as any).user;
+    updateVideoRegionRule(db, videoId, code, data.mode, data.reason, actor.id);
+    audit(actor.id, 'admin.region.video_rule', 'video', videoId, {
+      region: code, mode: data.mode, reason: data.reason, enforcementActive: false
+    });
+    res.json({ ok: true, regions: listVideoRegionRules(db, videoId), enforcementActive: false });
   } catch (error) { fail(res, error); }
 });
 
