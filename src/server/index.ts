@@ -14,6 +14,7 @@ import { db, getVideoTags, notify, now, publicUser, setVideoTags, slugify, uid }
 import { optionalUser, requireAuth, requireRole, setAuthCookie, signUser } from './auth.ts';
 import { createVideoThumbnailCandidate, getTranscoderRuntimeInfo, requestTranscodeCancel, startTranscodeWorkers } from './transcoder.ts';
 import { canViewPlaylistVideo, playlistSummaryColumns, playlistVideoRowsQuery } from './playlist-access.ts';
+import { looksLikeImage, looksLikeImageBuffer, looksLikeVideo } from './file-signatures.ts';
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
@@ -347,31 +348,6 @@ function recommendationScore(v: any, affinities: Set<string>, followedCreators: 
   const affinity = affinities.has(v.category) ? 0.9 : 0;
   const followed = followedCreators.has(v.creator_id) ? 1.4 : 0;
   return recency + popularity + engagement + affinity + followed;
-}
-
-function looksLikeVideo(path: string) {
-  const head = readFileSync(path).subarray(0, 16);
-  const ascii = head.toString('ascii');
-  const mp4 = ascii.slice(4, 8) === 'ftyp';
-  const webm = head.length >= 4 && head[0] === 0x1a && head[1] === 0x45 && head[2] === 0xdf && head[3] === 0xa3;
-  const hls = head.toString('utf8').includes('#EXTM3U');
-  return mp4 || webm || hls;
-}
-
-function looksLikeImage(path: string) {
-  const head = readFileSync(path).subarray(0, 16);
-  const png = head.length >= 8 && head[0] === 0x89 && head.toString('ascii', 1, 4) === 'PNG';
-  const jpg = head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
-  const webp = head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP';
-  return png || jpg || webp;
-}
-
-function looksLikeImageBuffer(buffer: Buffer) {
-  const head = buffer.subarray(0, 16);
-  const png = head.length >= 8 && head[0] === 0x89 && head.toString('ascii', 1, 4) === 'PNG';
-  const jpg = head.length >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff;
-  const webp = head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP';
-  return png || jpg || webp;
 }
 
 function safeUploadExtension(file: Express.Multer.File) {
