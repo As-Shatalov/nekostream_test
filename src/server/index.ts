@@ -15,6 +15,8 @@ import { optionalUser, requireAuth, requireRole, setAuthCookie, signUser } from 
 import { createVideoThumbnailCandidate, getTranscoderRuntimeInfo, requestTranscodeCancel, startTranscodeWorkers } from './transcoder.ts';
 import { canViewPlaylistVideo, playlistSummaryColumns, playlistVideoRowsQuery } from './playlist-access.ts';
 import { looksLikeImage, looksLikeImageBuffer, looksLikeVideo } from './file-signatures.ts';
+import { withUploadSessionLock } from './upload-session-lock.ts';
+import { ChunkUploadError, storeUploadChunk } from './upload-chunks.ts';
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
@@ -1127,30 +1129,43 @@ function publicUploadSession(row: any) {
 
 function uploadSessionOwner(req: Request, res: Response, next: NextFunction) {
   const user = (req as any).user;
-  const row = uploadSessionRow(routeParam(req, 'id'), user.id);
+  // Do not stat the file here: an in-flight chunk may be partially written.
+  // Routes acquire the session lock before reading or mutating upload state.
+  const row = db.prepare('SELECT id FROM upload_sessions WHERE id=? AND user_id=?')
+    .get(routeParam(req, 'id'), user.id);
   if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
-  (req as any).uploadSession = row;
   next();
 }
 
-function cleanupStaleUploadSessions() {
+async function cleanupStaleUploadSessions() {
   const cutoff = new Date(Date.now() - UPLOAD_SESSION_TTL_MS).toISOString();
-  const rows = db.prepare(`SELECT * FROM upload_sessions WHERE updated_at < ?`).all(cutoff) as any[];
+  const candidates = db.prepare('SELECT id FROM upload_sessions WHERE updated_at < ?')
+    .all(cutoff) as Array<{ id: string }>;
 
-  for (const row of rows) {
-    if (row.status !== 'completed') {
-      for (const name of [row.temp_name, row.thumbnail_temp_name]) {
-        if (!name) continue;
-        const path = resolve(uploadSessionsDir, basename(name));
-        if (existsSync(path)) rmSync(path, { force: true });
+  for (const candidate of candidates) {
+    await withUploadSessionLock(candidate.id, () => {
+      // Re-read after waiting: an active request may have refreshed updated_at.
+      const row = db.prepare('SELECT * FROM upload_sessions WHERE id=? AND updated_at < ?')
+        .get(candidate.id, cutoff) as any;
+      if (!row) return;
+      if (row.status !== 'completed') {
+        for (const name of [row.temp_name, row.thumbnail_temp_name]) {
+          if (!name) continue;
+          const path = resolve(uploadSessionsDir, basename(name));
+          if (existsSync(path)) rmSync(path, { force: true });
+        }
       }
-    }
-    db.prepare('DELETE FROM upload_sessions WHERE id=?').run(row.id);
+      db.prepare('DELETE FROM upload_sessions WHERE id=?').run(row.id);
+    });
   }
 }
 
-cleanupStaleUploadSessions();
-const uploadCleanupTimer = setInterval(cleanupStaleUploadSessions, 60 * 60 * 1000);
+function scheduleUploadCleanup() {
+  void cleanupStaleUploadSessions()
+    .catch(error => console.error('[upload] Не удалось очистить старые загрузки:', error));
+}
+scheduleUploadCleanup();
+const uploadCleanupTimer = setInterval(scheduleUploadCleanup, 60 * 60 * 1000);
 uploadCleanupTimer.unref();
 
 app.post('/api/studio/upload-sessions', uploadLimit, writeLimit, requireAuth, (req, res) => {
@@ -1194,8 +1209,15 @@ app.post('/api/studio/upload-sessions', uploadLimit, writeLimit, requireAuth, (r
   }
 });
 
-app.get('/api/studio/upload-sessions/:id', requireAuth, uploadSessionOwner, (req, res) => {
-  res.json(publicUploadSession((req as any).uploadSession));
+app.get('/api/studio/upload-sessions/:id', requireAuth, uploadSessionOwner, async (req, res) => {
+  try {
+    const id = routeParam(req, 'id');
+    await withUploadSessionLock(id, () => {
+      const row = uploadSessionRow(id, (req as any).user.id);
+      if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
+      return res.json(publicUploadSession(row));
+    });
+  } catch (error) { fail(res, error); }
 });
 
 app.patch('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSessionOwner, (req, res) => {
