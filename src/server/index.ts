@@ -1313,20 +1313,28 @@ app.put(
   }
 );
 
-app.delete('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSessionOwner, (req, res) => {
-  const row = (req as any).uploadSession;
-  if (row.status === 'completed') return res.status(409).json({ error: 'Завершённую загрузку отменить нельзя' });
-  for (const name of [row.temp_name, row.thumbnail_temp_name]) {
-    if (!name) continue;
-    const path = resolve(uploadSessionsDir, basename(name));
-    if (existsSync(path)) rmSync(path, { force: true });
-  }
-  db.prepare(`UPDATE upload_sessions SET status='cancelled',updated_at=? WHERE id=?`).run(now(), row.id);
-  res.json({ ok: true });
+app.delete('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSessionOwner, async (req, res) => {
+  try {
+    const id = routeParam(req, 'id');
+    await withUploadSessionLock(id, () => {
+      const row = uploadSessionRow(id, (req as any).user.id);
+      if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
+      if (row.status === 'completed') return res.status(409).json({ error: 'Завершённую загрузку отменить нельзя' });
+      for (const name of [row.temp_name, row.thumbnail_temp_name]) {
+        if (!name) continue;
+        const path = resolve(uploadSessionsDir, basename(name));
+        if (existsSync(path)) rmSync(path, { force: true });
+      }
+      db.prepare(`UPDATE upload_sessions SET status='cancelled',updated_at=? WHERE id=?`).run(now(), row.id);
+      return res.json({ ok: true });
+    });
+  } catch (error) { fail(res, error); }
 });
 
 app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, requireAuth, uploadSessionOwner, queueQuota, async (req, res) => {
-  const row = uploadSessionRow(routeParam(req, 'id'), (req as any).user.id);
+  const sessionId = routeParam(req, 'id');
+  await withUploadSessionLock(sessionId, async () => {
+    const row = uploadSessionRow(sessionId, (req as any).user.id);
   if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
   if (row.status === 'completed' && row.video_id) return res.json({ id: row.video_id, status: 'processing', resumed: true });
   if (row.status !== 'uploading') return res.status(409).json({ error: `Загрузка находится в состоянии ${row.status}` });
@@ -1403,6 +1411,7 @@ app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, re
     db.prepare(`UPDATE upload_sessions SET status='uploading',error=?,updated_at=? WHERE id=?`).run(cleanText(error instanceof Error ? error.message : 'Ошибка завершения загрузки', 1000), now(), row.id);
     fail(res, error);
   }
+  });
 });
 
 app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota, upload.fields([{ name: 'video', maxCount: 1 }, { name: 'thumbnail', maxCount: 1 }]), (req, res) => {
