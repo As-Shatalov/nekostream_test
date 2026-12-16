@@ -1,5 +1,11 @@
 # NekoStream 6.6.0
 
+## Автоматические проверки изменений
+
+Для каждого pull request в `master` GitHub Actions проверяет тесты и сборку на Linux и Windows. Зелёная проверка не заменяет ручной тест видеозагрузок, но помогает не допустить случайных ошибок в рабочую ветку.
+
+**[Как посмотреть результат и найти ошибки](docs/CI.md)** · Workflow: [`.github/workflows/ci.yml`](.github/workflows/ci.yml)
+
 
 ## NekoStream 6.6.0 — Creator pipeline и аппаратное кодирование
 
