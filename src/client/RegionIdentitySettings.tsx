@@ -24,6 +24,7 @@ export default function RegionIdentitySettings() {
   const [profile, setProfile] = useState<RegionProfile | null>(null);
   const [phone, setPhone] = useState('');
   const [code, setCode] = useState('');
+  const [unlinkPassword, setUnlinkPassword] = useState('');
   const [codeSent, setCodeSent] = useState(false);
   const [residence, setResidence] = useState('');
   const [busy, setBusy] = useState(false);
@@ -63,6 +64,20 @@ export default function RegionIdentitySettings() {
       setPhone('');
       setMessage('Телефон подтверждён. Регион рекомендаций обновлён.');
     } catch (e) { setError(e instanceof Error ? e.message : 'Ошибка подтверждения кода'); }
+    finally { setBusy(false); }
+  };
+
+  const unlinkPhone = async (event: FormEvent) => {
+    event.preventDefault(); setBusy(true); setMessage(''); setError('');
+    try {
+      const updated = await api<RegionProfile>('/api/me/region/phone', {
+        method: 'DELETE', body: JSON.stringify({ password: unlinkPassword })
+      });
+      setProfile(updated);
+      setCodeSent(false);
+      setPhone(''); setCode(''); setUnlinkPassword('');
+      setMessage('Телефон отвязан. Сохранённые данные номера удалены.');
+    } catch (e) { setError(e instanceof Error ? e.message : 'Не удалось отвязать телефон'); }
     finally { setBusy(false); }
   };
 
@@ -113,6 +128,17 @@ export default function RegionIdentitySettings() {
           </button></div>
         </form>}
       </> : <p><small>Подтверждение SMS пока не подключено на сервере. Аккаунтом можно пользоваться без телефона.</small></p>}
+
+      {profile.phoneVerified && <form className="profile-fields-grid" onSubmit={unlinkPhone}>
+        <label>Удалить привязку номера
+          <input type="password" autoComplete="current-password" placeholder="Текущий пароль аккаунта"
+            value={unlinkPassword} onChange={event => setUnlinkPassword(event.target.value)} required />
+          <small>Удаляется отпечаток номера, страна номера и последние 4 цифры. Регион рекомендаций сбросится на общий.</small>
+        </label>
+        <div><button className="danger-ghost" type="submit" disabled={busy || !unlinkPassword}>
+          {busy ? 'Удаляем…' : 'Отвязать телефон'}
+        </button></div>
+      </form>}
 
       <form className="profile-fields-grid" onSubmit={saveResidence}>
         <label>Страна проживания (самостоятельно указана)
