@@ -200,8 +200,8 @@ test('residence is self-declared, independent of verified phone region',async()=
     assert.equal(profile.residenceCountryIso2,'KZ');
     profile=f.service.declareResidence('alice',null);
     assert.equal(profile.residenceCountryIso2,null);
-    assert.throws(()=>f.service.declareResidence('alice','EU'),/country/);
-    assert.throws(()=>f.service.declareResidence('alice','XX'),/country/);
+    assert.throws(()=>f.service.declareResidence('alice','EU'),/ISO/);
+    assert.throws(()=>f.service.declareResidence('alice','XX'),/ISO/);
   }finally{f.close();}
 });
 
