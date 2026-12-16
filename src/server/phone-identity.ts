@@ -131,6 +131,8 @@ export function createPhoneRegionService(deps: PhoneIdentityDeps) {
         throw new PhoneIdentityError(400, 'Укажи номер в формате +XXXXXXXX без пробелов');
       }
       const time = clock();
+      // Keep at most one day of rate-limit metadata; never retain it forever.
+      db.prepare('DELETE FROM phone_otp_events WHERE created_at<?').run(time - DAY_MS);
       // Prevent repeated SMS requests even when an external provider fails.
       const userHour = (db.prepare('SELECT COUNT(*) c FROM phone_otp_events WHERE user_id=? AND created_at>=?')
         .get(userId, time - HOUR_MS) as { c: number }).c;
