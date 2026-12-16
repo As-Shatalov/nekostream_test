@@ -6,7 +6,7 @@ import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { appendFile, rename, writeFile } from 'node:fs/promises';
+import { rename, writeFile } from 'node:fs/promises';
 import { basename, extname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -1308,7 +1308,9 @@ app.put(
           ...(error.expectedOffset === undefined ? {} : { expectedOffset: error.expectedOffset })
         });
       }
-      fail(res, error);
+      // Filesystem failures must not leak local server paths to the client.
+      console.error('[upload] Ошибка записи чанка:', error);
+      return res.status(500).json({ error: 'Ошибка сохранения блока. Повтори загрузку — прогресс восстановится с диска.' });
     }
   }
 );
