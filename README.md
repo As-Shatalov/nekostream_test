@@ -138,7 +138,7 @@ X264_PRESET=veryfast
 
 ## Требования
 
-- Node.js 22+
+- Node.js 22.12+ или 24 LTS (Vite 8 требует Node.js 22.12+)
 - npm
 - FFmpeg + FFprobe для нескольких разрешений
 
