@@ -440,7 +440,7 @@ app.get('/api/me/region', requireAuth, (req, res) => {
 app.post('/api/me/region/phone/start', phoneSmsLimit, requireAuth, async (req, res) => {
   try {
     const { phoneE164 } = z.object({
-      phoneE164: z.string().regex(/^\\+[1-9]\\d{6,14}$/)
+      phoneE164: z.string().regex(/^\+[1-9]\d{6,14}$/)
     }).strict().parse(req.body);
     const userId = (req as any).user.id;
     const result = await withUploadSessionLock('phone-identity:' + userId,
@@ -454,8 +454,8 @@ app.post('/api/me/region/phone/start', phoneSmsLimit, requireAuth, async (req, r
 app.post('/api/me/region/phone/confirm', phoneSmsLimit, requireAuth, async (req, res) => {
   try {
     const { phoneE164, code } = z.object({
-      phoneE164: z.string().regex(/^\\+[1-9]\\d{6,14}$/),
-      code: z.string().regex(/^\\d{4,10}$/)
+      phoneE164: z.string().regex(/^\+[1-9]\d{6,14}$/),
+      code: z.string().regex(/^\d{4,10}$/)
     }).strict().parse(req.body);
     const userId = (req as any).user.id;
     const result = await withUploadSessionLock('phone-identity:' + userId,
