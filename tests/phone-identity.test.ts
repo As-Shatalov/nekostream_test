@@ -222,6 +222,28 @@ test('no full numbers, raw OTPs or fingerprint secret appear in SQLite tables',a
   }finally{f.close();}
 });
 
+test('unlink removes phone fingerprints and pending OTP data but keeps separate residence claim',async()=>{
+  const f=makeFixture();
+  try{
+    f.service.declareResidence('alice','DE');
+    await f.service.start('alice','+79991234567');
+    await f.service.confirm('alice','+79991234567','123456');
+    assert.equal(f.service.status('alice').homeRegion,'RU');
+    const status=f.service.unlinkPhone('alice');
+    assert.equal(status.phoneVerified,false);
+    assert.equal(status.phoneLast4,null);
+    assert.equal(status.homeRegion,'UNASSIGNED');
+    assert.equal(status.regionSource,'unverified');
+    assert.equal(status.residenceCountryIso2,'DE');
+    for(const table of ['user_phone_identities','pending_phone_verifications','phone_otp_events']){
+      const count=(f.db.prepare(`SELECT COUNT(*) c FROM ${table} WHERE user_id=?`).get('alice') as {c:number}).c;
+      assert.equal(count,0);
+    }
+    await f.service.start('bob','+79991234567');
+    assert.equal((await f.service.confirm('bob','+79991234567','123456')).homeRegion,'RU');
+  }finally{f.close();}
+});
+
 test('schema is repeatable without clearing previously verified identities',async()=>{
   const f=makeFixture();
   try{
