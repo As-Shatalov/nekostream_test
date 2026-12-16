@@ -11,6 +11,7 @@
     "dev:api": "tsx watch src/server/index.ts",
     "dev:web": "vite --host 0.0.0.0 --port 5173 --strictPort",
     "build": "tsc --noEmit && vite build",
+    "test:playlists": "tsx --test tests/playlist-access.test.ts",
     "start": "tsx src/server/index.ts",
     "make-admin": "tsx scripts/make-admin.ts",
     "ffmpeg:doctor": "tsx scripts/ffmpeg-doctor.ts"
