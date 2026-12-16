@@ -6,7 +6,7 @@ import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { appendFile, rename, writeFile } from 'node:fs/promises';
+import { rename, writeFile } from 'node:fs/promises';
 import { basename, extname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
@@ -15,6 +15,8 @@ import { optionalUser, requireAuth, requireRole, setAuthCookie, signUser } from 
 import { createVideoThumbnailCandidate, getTranscoderRuntimeInfo, requestTranscodeCancel, startTranscodeWorkers } from './transcoder.ts';
 import { canViewPlaylistVideo, playlistSummaryColumns, playlistVideoRowsQuery } from './playlist-access.ts';
 import { looksLikeImage, looksLikeImageBuffer, looksLikeVideo } from './file-signatures.ts';
+import { withUploadSessionLock } from './upload-session-lock.ts';
+import { ChunkUploadError, storeUploadChunk } from './upload-chunks.ts';
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
@@ -1127,30 +1129,43 @@ function publicUploadSession(row: any) {
 
 function uploadSessionOwner(req: Request, res: Response, next: NextFunction) {
   const user = (req as any).user;
-  const row = uploadSessionRow(routeParam(req, 'id'), user.id);
+  // Do not stat the file here: an in-flight chunk may be partially written.
+  // Routes acquire the session lock before reading or mutating upload state.
+  const row = db.prepare('SELECT id FROM upload_sessions WHERE id=? AND user_id=?')
+    .get(routeParam(req, 'id'), user.id);
   if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
-  (req as any).uploadSession = row;
   next();
 }
 
-function cleanupStaleUploadSessions() {
+async function cleanupStaleUploadSessions() {
   const cutoff = new Date(Date.now() - UPLOAD_SESSION_TTL_MS).toISOString();
-  const rows = db.prepare(`SELECT * FROM upload_sessions WHERE updated_at < ?`).all(cutoff) as any[];
+  const candidates = db.prepare('SELECT id FROM upload_sessions WHERE updated_at < ?')
+    .all(cutoff) as Array<{ id: string }>;
 
-  for (const row of rows) {
-    if (row.status !== 'completed') {
-      for (const name of [row.temp_name, row.thumbnail_temp_name]) {
-        if (!name) continue;
-        const path = resolve(uploadSessionsDir, basename(name));
-        if (existsSync(path)) rmSync(path, { force: true });
+  for (const candidate of candidates) {
+    await withUploadSessionLock(candidate.id, () => {
+      // Re-read after waiting: an active request may have refreshed updated_at.
+      const row = db.prepare('SELECT * FROM upload_sessions WHERE id=? AND updated_at < ?')
+        .get(candidate.id, cutoff) as any;
+      if (!row) return;
+      if (row.status !== 'completed') {
+        for (const name of [row.temp_name, row.thumbnail_temp_name]) {
+          if (!name) continue;
+          const path = resolve(uploadSessionsDir, basename(name));
+          if (existsSync(path)) rmSync(path, { force: true });
+        }
       }
-    }
-    db.prepare('DELETE FROM upload_sessions WHERE id=?').run(row.id);
+      db.prepare('DELETE FROM upload_sessions WHERE id=?').run(row.id);
+    });
   }
 }
 
-cleanupStaleUploadSessions();
-const uploadCleanupTimer = setInterval(cleanupStaleUploadSessions, 60 * 60 * 1000);
+function scheduleUploadCleanup() {
+  void cleanupStaleUploadSessions()
+    .catch(error => console.error('[upload] Не удалось очистить старые загрузки:', error));
+}
+scheduleUploadCleanup();
+const uploadCleanupTimer = setInterval(scheduleUploadCleanup, 60 * 60 * 1000);
 uploadCleanupTimer.unref();
 
 app.post('/api/studio/upload-sessions', uploadLimit, writeLimit, requireAuth, (req, res) => {
@@ -1194,55 +1209,66 @@ app.post('/api/studio/upload-sessions', uploadLimit, writeLimit, requireAuth, (r
   }
 });
 
-app.get('/api/studio/upload-sessions/:id', requireAuth, uploadSessionOwner, (req, res) => {
-  res.json(publicUploadSession((req as any).uploadSession));
+app.get('/api/studio/upload-sessions/:id', requireAuth, uploadSessionOwner, async (req, res) => {
+  try {
+    const id = routeParam(req, 'id');
+    await withUploadSessionLock(id, () => {
+      const row = uploadSessionRow(id, (req as any).user.id);
+      if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
+      return res.json(publicUploadSession(row));
+    });
+  } catch (error) { fail(res, error); }
 });
 
-app.patch('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSessionOwner, (req, res) => {
+app.patch('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSessionOwner, async (req, res) => {
   try {
-    const row = (req as any).uploadSession;
-    if (row.status !== 'uploading') return res.status(409).json({ error: 'Метаданные можно менять только пока файл загружается' });
-    const data = z.object({
-      title: z.string().min(3).max(140),
-      description: z.string().max(10_000).default(''),
-      category: z.string().min(1).max(40),
-      visibility: z.enum(['public', 'unlisted', 'private']),
-      tags: z.array(z.string().max(40)).max(12).default([])
-    }).parse(req.body);
-    const category = assertCategory(data.category);
-    db.prepare(`UPDATE upload_sessions SET title=?,description=?,category=?,visibility=?,tags=?,updated_at=? WHERE id=?`)
-      .run(cleanText(data.title, 140), cleanText(data.description), category, data.visibility, JSON.stringify(parseTags(data.tags)), now(), row.id);
-    res.json(publicUploadSession(uploadSessionRow(row.id, row.user_id)));
-  } catch (error) {
-    fail(res, error);
-  }
+    const id = routeParam(req, 'id');
+    await withUploadSessionLock(id, () => {
+      const row = uploadSessionRow(id, (req as any).user.id);
+      if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
+      if (row.status !== 'uploading') return res.status(409).json({ error: 'Метаданные можно менять только пока файл загружается' });
+      const data = z.object({
+        title: z.string().min(3).max(140),
+        description: z.string().max(10_000).default(''),
+        category: z.string().min(1).max(40),
+        visibility: z.enum(['public', 'unlisted', 'private']),
+        tags: z.array(z.string().max(40)).max(12).default([])
+      }).parse(req.body);
+      const category = assertCategory(data.category);
+      db.prepare(`UPDATE upload_sessions SET title=?,description=?,category=?,visibility=?,tags=?,updated_at=? WHERE id=?`)
+        .run(cleanText(data.title, 140), cleanText(data.description), category, data.visibility, JSON.stringify(parseTags(data.tags)), now(), row.id);
+      return res.json(publicUploadSession(uploadSessionRow(row.id, row.user_id)));
+    });
+  } catch (error) { fail(res, error); }
 });
 
 app.post('/api/studio/upload-sessions/:id/thumbnail', writeLimit, requireAuth, uploadSessionOwner, uploadThumbnail.single('thumbnail'), async (req, res) => {
   try {
-    const row = (req as any).uploadSession;
-    if (row.status !== 'uploading') return res.status(409).json({ error: 'Обложку можно менять только пока файл загружается' });
-    const file = req.file;
-    if (!file) return res.status(400).json({ error: 'Файл обложки не передан' });
+    const id = routeParam(req, 'id');
+    await withUploadSessionLock(id, async () => {
+      const row = uploadSessionRow(id, (req as any).user.id);
+      if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
+      if (row.status !== 'uploading') return res.status(409).json({ error: 'Обложку можно менять только пока файл загружается' });
+      const file = req.file;
+      if (!file) return res.status(400).json({ error: 'Файл обложки не передан' });
 
-    const extension = file.mimetype === 'image/png' ? '.png' : file.mimetype === 'image/webp' ? '.webp' : '.jpg';
-    const name = `${row.id}-thumb-${uid()}${extension}`;
-    const path = resolve(uploadSessionsDir, name);
-    await writeFile(path, file.buffer);
-    if (!looksLikeImage(path)) {
-      rmSync(path, { force: true });
-      return res.status(400).json({ error: 'Обложка не похожа на JPEG, PNG или WebP' });
-    }
+      const extension = file.mimetype === 'image/png' ? '.png' : file.mimetype === 'image/webp' ? '.webp' : '.jpg';
+      const name = `${row.id}-thumb-${uid()}${extension}`;
+      const path = resolve(uploadSessionsDir, name);
+      await writeFile(path, file.buffer);
+      if (!looksLikeImage(path)) {
+        rmSync(path, { force: true });
+        return res.status(400).json({ error: 'Обложка не похожа на JPEG, PNG или WebP' });
+      }
 
-    if (row.thumbnail_temp_name) {
-      const oldPath = resolve(uploadSessionsDir, basename(row.thumbnail_temp_name));
-      if (existsSync(oldPath)) rmSync(oldPath, { force: true });
-    }
-    db.prepare('UPDATE upload_sessions SET thumbnail_temp_name=?,updated_at=? WHERE id=?').run(name, now(), row.id);
-    res.json({ ok: true });
-  } catch (error) {
-    fail(res, error);
-  }
+      if (row.thumbnail_temp_name) {
+        const oldPath = resolve(uploadSessionsDir, basename(row.thumbnail_temp_name));
+        if (existsSync(oldPath)) rmSync(oldPath, { force: true });
+      }
+      db.prepare('UPDATE upload_sessions SET thumbnail_temp_name=?,updated_at=? WHERE id=?').run(name, now(), row.id);
+      return res.json({ ok: true });
+    });
+  } catch (error) { fail(res, error); }
 });
 
 app.put(
@@ -1253,51 +1279,64 @@ app.put(
   express.raw({ type: 'application/octet-stream', limit: UPLOAD_CHUNK_BYTES + 1024 }),
   async (req, res) => {
     try {
-      const row = uploadSessionRow(routeParam(req, 'id'), (req as any).user.id);
-      if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
-      if (row.status !== 'uploading') {
-        if (row.status === 'completed') return res.json(publicUploadSession(row));
-        return res.status(409).json({ error: `Загрузка находится в состоянии ${row.status}` });
-      }
-
-      const offset = Number(req.get('x-upload-offset'));
-      if (!Number.isSafeInteger(offset) || offset < 0) return res.status(400).json({ error: 'Некорректное смещение чанка' });
-      const expectedOffset = Number(row.received_bytes || 0);
-      if (offset !== expectedOffset) {
-        return res.status(409).json({ error: 'Смещение устарело', expectedOffset });
-      }
-
-      const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      if (!body.length) return res.status(400).json({ error: 'Пустой чанк' });
-      if (body.length > UPLOAD_CHUNK_BYTES) return res.status(413).json({ error: 'Чанк слишком большой' });
-      if (expectedOffset + body.length > Number(row.file_size)) return res.status(413).json({ error: 'Чанк выходит за заявленный размер файла' });
-
-      const tempPath = resolve(uploadSessionsDir, basename(row.temp_name));
-      await appendFile(tempPath, body);
-      const actualSize = statSync(tempPath).size;
-      const stamp = now();
-      db.prepare('UPDATE upload_sessions SET received_bytes=?,updated_at=? WHERE id=?').run(actualSize, stamp, row.id);
-      res.json({ id: row.id, receivedBytes: actualSize, fileSize: Number(row.file_size), complete: actualSize === Number(row.file_size) });
+      const sessionId = routeParam(req, 'id');
+      const user = (req as any).user;
+      const result = await storeUploadChunk({
+        sessionId,
+        offset: Number(req.get('x-upload-offset')),
+        chunk: Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0),
+        maxChunkBytes: UPLOAD_CHUNK_BYTES,
+        // The helper reloads this *under* the session lock, so the offset
+        // cannot be validated against a stale row.
+        loadSession: () => db.prepare('SELECT * FROM upload_sessions WHERE id=? AND user_id=?')
+          .get(sessionId, user.id) as any,
+        filePath: row => resolve(uploadSessionsDir, basename(row.temp_name)),
+        saveProgress: bytes => {
+          db.prepare(`UPDATE upload_sessions SET received_bytes=?,updated_at=? WHERE id=? AND user_id=? AND status='uploading'`)
+            .run(bytes, now(), sessionId, user.id);
+        }
+      });
+      if (result.kind === 'completed') return res.json(publicUploadSession(result.session));
+      return res.json({
+        id: result.id, receivedBytes: result.receivedBytes,
+        fileSize: result.fileSize, complete: result.complete
+      });
     } catch (error) {
-      fail(res, error);
+      if (error instanceof ChunkUploadError) {
+        return res.status(error.status).json({
+          error: error.message,
+          ...(error.expectedOffset === undefined ? {} : { expectedOffset: error.expectedOffset })
+        });
+      }
+      // Filesystem failures must not leak local server paths to the client.
+      console.error('[upload] Ошибка записи чанка:', error);
+      return res.status(500).json({ error: 'Ошибка сохранения блока. Повтори загрузку — прогресс восстановится с диска.' });
     }
   }
 );
 
-app.delete('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSessionOwner, (req, res) => {
-  const row = (req as any).uploadSession;
-  if (row.status === 'completed') return res.status(409).json({ error: 'Завершённую загрузку отменить нельзя' });
-  for (const name of [row.temp_name, row.thumbnail_temp_name]) {
-    if (!name) continue;
-    const path = resolve(uploadSessionsDir, basename(name));
-    if (existsSync(path)) rmSync(path, { force: true });
-  }
-  db.prepare(`UPDATE upload_sessions SET status='cancelled',updated_at=? WHERE id=?`).run(now(), row.id);
-  res.json({ ok: true });
+app.delete('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSessionOwner, async (req, res) => {
+  try {
+    const id = routeParam(req, 'id');
+    await withUploadSessionLock(id, () => {
+      const row = uploadSessionRow(id, (req as any).user.id);
+      if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
+      if (row.status === 'completed') return res.status(409).json({ error: 'Завершённую загрузку отменить нельзя' });
+      for (const name of [row.temp_name, row.thumbnail_temp_name]) {
+        if (!name) continue;
+        const path = resolve(uploadSessionsDir, basename(name));
+        if (existsSync(path)) rmSync(path, { force: true });
+      }
+      db.prepare(`UPDATE upload_sessions SET status='cancelled',updated_at=? WHERE id=?`).run(now(), row.id);
+      return res.json({ ok: true });
+    });
+  } catch (error) { fail(res, error); }
 });
 
 app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, requireAuth, uploadSessionOwner, queueQuota, async (req, res) => {
-  const row = uploadSessionRow(routeParam(req, 'id'), (req as any).user.id);
+  const sessionId = routeParam(req, 'id');
+  await withUploadSessionLock(sessionId, async () => {
+    const row = uploadSessionRow(sessionId, (req as any).user.id);
   if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
   if (row.status === 'completed' && row.video_id) return res.json({ id: row.video_id, status: 'processing', resumed: true });
   if (row.status !== 'uploading') return res.status(409).json({ error: `Загрузка находится в состоянии ${row.status}` });
@@ -1374,6 +1413,7 @@ app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, re
     db.prepare(`UPDATE upload_sessions SET status='uploading',error=?,updated_at=? WHERE id=?`).run(cleanText(error instanceof Error ? error.message : 'Ошибка завершения загрузки', 1000), now(), row.id);
     fail(res, error);
   }
+  });
 });
 
 app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota, upload.fields([{ name: 'video', maxCount: 1 }, { name: 'thumbnail', maxCount: 1 }]), (req, res) => {
