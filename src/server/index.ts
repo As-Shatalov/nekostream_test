@@ -19,6 +19,8 @@ import { withUploadSessionLock } from './upload-session-lock.ts';
 import { ChunkUploadError, storeUploadChunk } from './upload-chunks.ts';
 import { effectiveAccountRegion, isRegionCode, scoreRecommendation } from './region-policy.ts';
 import { listRegionPolicies, listVideoRegionRules, recommendationSettingsForRegion, updateRegionPolicy, updateVideoRegionRule } from './region-store.ts';
+import { createPhoneRegionService, PhoneIdentityError } from './phone-identity.ts';
+import { createTwilioPhoneProvider, PhoneProviderError } from './phone-provider.ts';
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
@@ -199,6 +201,18 @@ app.use('/bug-media', async (req, res, next) => {
 app.use('/profile-media', express.static(profileMediaDir, { maxAge: '1d', fallthrough: false, dotfiles: 'deny' }));
 
 const authLimit = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false });
+const phoneSmsLimit = rateLimit({ windowMs: 60 * 60_000, limit: 15, standardHeaders: 'draft-8', legacyHeaders: false });
+const phoneRegionService = createPhoneRegionService({
+  db, provider: createTwilioPhoneProvider(), fingerprintSecret: process.env.PHONE_HASH_SECRET
+});
+function phoneIdentityFailure(res: Response, error: unknown) {
+  if (error instanceof PhoneIdentityError || error instanceof PhoneProviderError) {
+    return res.status(error.status).json({ error: error.message });
+  }
+  // Never log the user's phone, verification code or upstream credentials.
+  console.error('[identity] Unexpected phone verification error');
+  return res.status(500).json({ error: 'Ошибка сервиса подтверждения. Попробуй позже' });
+}
 const writeLimit = rateLimit({ windowMs: 60_000, limit: 45, standardHeaders: 'draft-8', legacyHeaders: false });
 const uploadLimit = rateLimit({ windowMs: 60 * 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
 const uploadChunkLimit = rateLimit({ windowMs: 15 * 60_000, limit: 600, standardHeaders: 'draft-8', legacyHeaders: false });
@@ -415,6 +429,57 @@ app.post('/api/auth/logout', (_req, res) => {
   res.json({ ok: true });
 });
 app.get('/api/auth/me', async (req, res) => res.json({ user: await optionalUser(req) }));
+
+// Region identity: phone ownership is verified by an external provider,
+// residency is a separate self-declared field. Neither routes media/storage.
+app.get('/api/me/region', requireAuth, (req, res) => {
+  try {
+    res.json(phoneRegionService.status((req as any).user.id));
+  } catch (error) { phoneIdentityFailure(res, error); }
+});
+app.post('/api/me/region/phone/start', phoneSmsLimit, requireAuth, async (req, res) => {
+  try {
+    const { phoneE164 } = z.object({
+      phoneE164: z.string().regex(/^\\+[1-9]\\d{6,14}$/)
+    }).strict().parse(req.body);
+    const userId = (req as any).user.id;
+    const result = await withUploadSessionLock('phone-identity:' + userId,
+      () => phoneRegionService.start(userId, phoneE164));
+    res.json(result);
+  } catch (error) {
+    if (error instanceof z.ZodError) return res.status(400).json({ error: 'Укажи номер в формате +XXXXXXXX без пробелов' });
+    phoneIdentityFailure(res, error);
+  }
+});
+app.post('/api/me/region/phone/confirm', phoneSmsLimit, requireAuth, async (req, res) => {
+  try {
+    const { phoneE164, code } = z.object({
+      phoneE164: z.string().regex(/^\\+[1-9]\\d{6,14}$/),
+      code: z.string().regex(/^\\d{4,10}$/)
+    }).strict().parse(req.body);
+    const userId = (req as any).user.id;
+    const result = await withUploadSessionLock('phone-identity:' + userId,
+      () => phoneRegionService.confirm(userId, phoneE164, code));
+    res.json(result);
+  } catch (error) {
+    if (error instanceof z.ZodError) return res.status(400).json({ error: 'Номер или код имеет неверный формат' });
+    phoneIdentityFailure(res, error);
+  }
+});
+app.patch('/api/me/region/residence', writeLimit, requireAuth, async (req, res) => {
+  try {
+    const { countryIso2 } = z.object({ countryIso2: z.string().regex(/^[A-Z]{2}$/).nullable() })
+      .strict().parse(req.body);
+    const userId = (req as any).user.id;
+    const result = await withUploadSessionLock('phone-identity:' + userId,
+      () => phoneRegionService.declareResidence(userId, countryIso2));
+    res.json(result);
+  } catch (error) {
+    if (error instanceof z.ZodError) return res.status(400).json({ error: 'Укажи ISO-код страны из двух букв или очисти поле' });
+    phoneIdentityFailure(res, error);
+  }
+});
+
 
 // DISCOVERY / SEARCH
 app.get('/api/videos', async (req, res) => {
