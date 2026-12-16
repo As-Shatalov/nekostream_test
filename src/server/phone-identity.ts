@@ -242,6 +242,25 @@ export function createPhoneRegionService(deps: PhoneIdentityDeps) {
       return this.status(userId);
     },
 
+    unlinkPhone(userId: string) {
+      requireUser(userId);
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        db.prepare('DELETE FROM pending_phone_verifications WHERE user_id=?').run(userId);
+        db.prepare('DELETE FROM phone_otp_events WHERE user_id=?').run(userId);
+        db.prepare('DELETE FROM user_phone_identities WHERE user_id=?').run(userId);
+        // Keep independently verified/manual region decisions intact; only
+        // revoke a region that came from this now-removed phone.
+        db.prepare(`UPDATE users SET home_region='UNASSIGNED',region_source='unverified'
+          WHERE id=? AND region_source='verified_phone'`).run(userId);
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+      return this.status(userId);
+    },
+
     declareResidence(userId: string, countryIso2: string | null) {
       requireUser(userId);
       if (countryIso2 === null) {
