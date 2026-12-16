@@ -466,6 +466,22 @@ app.post('/api/me/region/phone/confirm', phoneSmsLimit, requireAuth, async (req,
     phoneIdentityFailure(res, error);
   }
 });
+app.delete('/api/me/region/phone', writeLimit, requireAuth, async (req, res) => {
+  try {
+    const { password } = z.object({ password: z.string().min(1).max(200) }).strict().parse(req.body);
+    const userId = (req as any).user.id;
+    const user = db.prepare('SELECT password_hash FROM users WHERE id=?').get(userId) as { password_hash: string } | undefined;
+    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
+      return res.status(403).json({ error: 'Пароль аккаунта не подошёл' });
+    }
+    const result = await withUploadSessionLock('phone-identity:' + userId,
+      () => phoneRegionService.unlinkPhone(userId));
+    res.json(result);
+  } catch (error) {
+    if (error instanceof z.ZodError) return res.status(400).json({ error: 'Для удаления телефона нужен пароль аккаунта' });
+    phoneIdentityFailure(res, error);
+  }
+});
 app.patch('/api/me/region/residence', writeLimit, requireAuth, async (req, res) => {
   try {
     const { countryIso2 } = z.object({ countryIso2: z.string().regex(/^[A-Z]{2}$/).nullable() })
