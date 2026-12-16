@@ -29,7 +29,7 @@
 
 ```powershell
 npm ci
-npm run test:playlists
+npx tsx --test tests/playlist-access.test.ts
 npm run build
 ```
 
