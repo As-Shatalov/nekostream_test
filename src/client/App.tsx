@@ -23,6 +23,7 @@ import {
 import Hls from 'hls.js';
 import { api, date, fmt, uploadForm, uploadVideoChunks, type ChunkUploadSession } from './api.ts';
 import RegionalAdministration from './RegionalAdministration.tsx';
+import RegionIdentitySettings from './RegionIdentitySettings.tsx';
 import {
   AlertTriangle,
   BarChart3,
@@ -1412,6 +1413,7 @@ function ProfileSettings({ user, onSaved }: { user: User; onSaved: () => Promise
       <div className="profile-fields-grid"><label>Отображаемое имя<input value={displayName} onChange={e => setDisplayName(e.target.value)} required maxLength={40} /></label><label>Bio<textarea value={bio} onChange={e => setBio(e.target.value)} rows={4} maxLength={500} /></label><label>Имя в комментариях<select value={commentNameMode} onChange={e => setCommentNameMode(e.target.value as 'display_name' | 'username')}><option value="display_name">Отображаемое имя</option><option value="username">@username</option></select><small>Ты сам выбираешь, что остальные увидят рядом с комментариями.</small></label></div>
       <button className="primary" disabled={saving}><Save />{saving ? 'Сохраняем…' : 'Сохранить профиль'}</button>
     </form>
+    <RegionIdentitySettings />
     <section className="account-danger-zone panel"><div><strong>Аккаунт</strong><span>Завершить текущую сессию на этом устройстве.</span></div><button className="danger-ghost account-logout" onClick={() => void signOut()}><LogOut />Выйти из аккаунта</button></section>
   </>;
 }

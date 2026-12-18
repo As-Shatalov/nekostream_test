@@ -5,6 +5,7 @@ import { dirname, resolve } from 'node:path';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
 import { ensureRegionSchema } from './region-store.ts';
+import { ensurePhoneRegionSchema } from './phone-identity.ts';
 
 const dbFile = resolve(process.env.DATABASE_FILE || './data/nekostream.db');
 mkdirSync(dirname(dbFile), { recursive: true });
@@ -470,6 +471,7 @@ addColumn('video_views', "last_seen_at TEXT NOT NULL DEFAULT ''");
 
 // Idempotent regionalization scaffold; legacy rows remain on their real current storage.
 ensureRegionSchema(db);
+ensurePhoneRegionSchema(db);
 
 // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
 // Mark them as credited so an old session cannot be credited a second time after upgrading.
