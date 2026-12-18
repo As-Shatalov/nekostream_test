@@ -1,5 +1,11 @@
 # NekoStream 6.6.0
 
+## Disclaimer
+
+This software is provided "as is" without warranty.
+The author is not responsible for how this software is used.
+Deployers are responsible for compliance with local laws.
+
 ## Лицензия
 
 NekoStream распространяется под лицензией [GNU AGPL-3.0-only](LICENSE). Лицензии сторонних компонентов сохраняются.
