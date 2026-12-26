@@ -442,13 +442,17 @@ function HomePage() {
   }, [category]);
   const hero = videos[0];
   return <div className="page home-page">{error && <ErrorBox message={error} />}
-    <section className="hero-grid">
-      <div className="hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(5,16,40,.92),rgba(5,16,40,.2)),url(${hero?.thumbnail_url || 'https://picsum.photos/seed/nekoh/1600/800'})` }}><div><span className="eyebrow">РЕКОМЕНДУЕМ СЕГОДНЯ</span><h1>{hero?.title || 'NekoStream'}</h1><p>{hero?.description || 'Видео, стримы и авторы в одном живом пространстве.'}</p>{hero && <Link className="primary" to={`/video/${hero.id}`}><Play />Смотреть</Link>}</div></div>
-      <div className="ranking"><div className="ranking-head"><span>🔥 Топ недели</span><Link to="/top">Все</Link></div>{top.slice(0, 5).map((v, i) => <Link to={`/video/${v.id}`} key={v.id}><b>{i + 1}</b><SafeThumb src={v.thumbnail_url} alt={`Обложка: ${v.title}`} /><div><strong>{v.title}</strong><span>{fmt(v.views)} просмотров</span></div></Link>)}</div>
-    </section>
-    <div className="category-row">{['Все', ...categories].map(c => <button key={c} className={category === c ? 'on' : ''} onClick={() => setCategory(c)}>{c}</button>)}</div>
-    {streams.length > 0 && <section><SectionTitle icon={<Radio />} title="Сейчас в эфире" sub="Живые стримы прямо сейчас" more="/live" /><div className="live-strip">{streams.map(s => <Link className="live-card" to={`/stream/${s.id}`} key={s.id}><div><SafeThumb src={s.thumbnail_url} alt={`Обложка стрима: ${s.title}`} /><span className="live-badge">LIVE</span><span className="viewers"><Eye />{fmt(s.viewer_count)}</span></div><strong>{s.title}</strong><small>{s.creator_name} · {s.category}</small></Link>)}</div></section>}
-    <section><SectionTitle icon={<Sparkles />} title="Для тебя" sub="Смешиваем свежесть, интересы и активность зрителей" /><VideoGrid videos={videos} /></section>
+    <div className="home-layout">
+      <div className="home-main">
+        <div className="category-row">{['Все', ...categories].map(c => <button key={c} className={category === c ? 'on' : ''} onClick={() => setCategory(c)}>{c}</button>)}</div>
+        <section><SectionTitle icon={<Sparkles />} title="Для тебя" sub="Смешиваем свежесть, интересы и активность зрителей" /><VideoGrid videos={videos} /></section>
+        {streams.length > 0 && <section><SectionTitle icon={<Radio />} title="Сейчас в эфире" sub="Живые стримы прямо сейчас" more="/live" /><div className="live-strip">{streams.map(s => <Link className="live-card" to={`/stream/${s.id}`} key={s.id}><div><SafeThumb src={s.thumbnail_url} alt={`Обложка стрима: ${s.title}`} /><span className="live-badge">LIVE</span><span className="viewers"><Eye />{fmt(s.viewer_count)}</span></div><strong>{s.title}</strong><small>{s.creator_name} · {s.category}</small></Link>)}</div></section>}
+      </div>
+      <aside className="home-sidebar">
+        <div className="hero home-hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(5,16,40,.92),rgba(5,16,40,.2)),url(${hero?.thumbnail_url || 'https://picsum.photos/seed/nekoh/1600/800'})` }}><div><span className="eyebrow">РЕКОМЕНДУЕМ СЕГОДНЯ</span><h1>{hero?.title || 'NekoStream'}</h1><p>{hero?.description || 'Видео, стримы и авторы в одном живом пространстве.'}</p>{hero && <Link className="primary" to={`/video/${hero.id}`}><Play />Смотреть</Link>}</div></div>
+        <div className="ranking"><div className="ranking-head"><span>🔥 Топ недели</span><Link to="/top">Все</Link></div>{top.slice(0, 5).map((v, i) => <Link to={`/video/${v.id}`} key={v.id}><b>{i + 1}</b><SafeThumb src={v.thumbnail_url} alt={`Обложка: ${v.title}`} /><div><strong>{v.title}</strong><span>{fmt(v.views)} просмотров</span></div></Link>)}</div>
+      </aside>
+    </div>
   </div>;
 }
 
