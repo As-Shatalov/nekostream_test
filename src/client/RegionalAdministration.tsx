@@ -115,8 +115,8 @@ function VideoRegionRuleEditor({ rule, videoId, onSaved }: {
     <td>{rule.label}</td>
     <td><select value={mode} onChange={event => setMode(event.target.value as VideoRuleMode)}>
       <option value="inherit">По общим правилам</option>
-      <option value="hidden">Скрыть из выдачи (заготовка)</option>
-      <option value="blocked">Запретить просмотр (заготовка)</option>
+      <option value="hidden">Скрыть из выдачи</option>
+      <option value="blocked">Запретить просмотр</option>
     </select></td>
     <td><input value={reason} maxLength={500} placeholder="Причина (для команды)"
       onChange={event => setReason(event.target.value)} /></td>
@@ -130,16 +130,16 @@ export default function RegionalAdministration() {
   const [videoId, setVideoId] = useState('');
   const [videoTitle, setVideoTitle] = useState('');
   const [loadedVideoId, setLoadedVideoId] = useState('');
-  const [discovery, setDiscovery] = useState<{active:boolean;region:string} | null>(null);
+  const [discovery, setDiscovery] = useState<{active:boolean;playback:boolean;region:string} | null>(null);
   const requestId = useRef(0);
   const inputRef = useRef('');
   const [rules, setRules] = useState<VideoRule[]>([]);
   const [error, setError] = useState('');
 
   const loadRegions = async () => {
-    const data = await api<{ regions: RegionConfig[]; discoveryFilterActive:boolean; instanceRegion:string }>('/api/admin/regions');
+    const data = await api<{ regions: RegionConfig[]; discoveryFilterActive:boolean; playbackEnforcementActive:boolean; instanceRegion:string }>('/api/admin/regions');
     setRegions(data.regions);
-    setDiscovery({active:data.discoveryFilterActive,region:data.instanceRegion});
+    setDiscovery({active:data.discoveryFilterActive,playback:data.playbackEnforcementActive,region:data.instanceRegion});
   };
   useEffect(() => { void loadRegions().catch(err => setError(String(err))); }, []);
 
@@ -164,13 +164,13 @@ export default function RegionalAdministration() {
 
   return <section className="panel">
     <h2>Региональная архитектура</h2>
-    <p><strong>Фильтр выдачи:</strong> {discovery?.active ? 'включён, регион экземпляра: ' + discovery.region : 'выключен'}. Прямые ссылки, HLS и режимы отключения пока не ограничиваются региональными правилами. Данные не переносятся между странами.</p>
+    <p><strong>Фильтр выдачи:</strong> {discovery?.active ? 'включён, регион экземпляра: ' + discovery.region : 'выключен'}. <strong>Защита локального воспроизведения:</strong> {discovery?.playback ? 'включена' : 'выключена'}. Режимы отключения сервиса и внешние CDN пока не ограничиваются региональными правилами. Данные не переносятся между странами.</p>
     <p>Рекомендации используют регион подтверждённого аккаунта. Регион выдачи задаётся на сервере отдельно, не по телефону.</p>
     {error && <p className="danger">{error}</p>}
     {regions.map(region => <RegionPolicyEditor key={region.code} region={region} onSaved={loadRegions} />)}
     <section className="panel">
       <h3>Правила для конкретного видео</h3>
-      <p>При включённом фильтре правила hidden и blocked исключают видео из поддерживаемых списков. Фактическое воспроизведение пока не запрещается.</p>
+      <p>При включённом фильтре hidden и blocked исключают видео из поддерживаемых списков. При включённой защите воспроизведения blocked также закрывает страницу видео и локальные файлы, включая HLS. hidden оставляет прямой просмотр.</p>
       <div className="inline-create">
         <input placeholder="ID видео" value={videoId} onChange={event => { inputRef.current = event.target.value; ++requestId.current; setVideoId(event.target.value); setLoadedVideoId(''); setVideoTitle(''); setRules([]); }} />
         <button className="secondary" onClick={() => void loadVideo()}>Найти видео</button>
