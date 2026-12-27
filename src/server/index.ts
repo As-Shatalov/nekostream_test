@@ -17,11 +17,14 @@ import { canViewPlaylistVideo, playlistSummaryColumns, playlistVideoRowsQuery } 
 import { looksLikeImage, looksLikeImageBuffer, looksLikeVideo } from './file-signatures.ts';
 import { withUploadSessionLock } from './upload-session-lock.ts';
 import { ChunkUploadError, storeUploadChunk } from './upload-chunks.ts';
-import { effectiveAccountRegion, isRegionCode, scoreRecommendation } from './region-policy.ts';
+import { isRegionCode, scoreRecommendation } from './region-policy.ts';
+import { readDiscoveryConfig, resolveInstanceRegionContext, discoveryVideoPredicate, evaluateRegionalAccess } from './region-router.ts';
 import { listRegionPolicies, listVideoRegionRules, recommendationSettingsForRegion, updateRegionPolicy, updateVideoRegionRule } from './region-store.ts';
 import { createPhoneRegionService, PhoneIdentityError } from './phone-identity.ts';
 import { createTwilioPhoneProvider, PhoneProviderError } from './phone-provider.ts';
 
+const discoveryConfig = readDiscoveryConfig({REGION_DISCOVERY_FILTER: process.env.REGION_DISCOVERY_FILTER, REGION_INSTANCE_CODE: process.env.REGION_INSTANCE_CODE});
+const discoveryPredicate = discoveryVideoPredicate(discoveryConfig);
 const app = express();
 const port = Number(process.env.PORT || 4000);
 const uploadsDir = resolve('./data/uploads');
@@ -505,7 +508,7 @@ app.get('/api/videos', async (req, res) => {
   const q = req.query.q ? cleanText(String(req.query.q), 100) : '';
   const user = await optionalUser(req);
   const params: any[] = [];
-  let where = ` WHERE v.status='published' AND v.visibility='public' `;
+  let where = ` WHERE v.status='published' AND v.visibility='public' AND (${discoveryPredicate}) `;
   if (category) { where += ' AND v.category = ? '; params.push(category); }
   if (tag) {
     where += ` AND EXISTS (SELECT 1 FROM video_tags vt JOIN tags t ON t.id=vt.tag_id WHERE vt.video_id=v.id AND t.name=? COLLATE NOCASE) `;
@@ -532,7 +535,7 @@ app.get('/api/videos', async (req, res) => {
   }
   // GLOBAL is the legacy default. A verified regional account can use its
   // own weights; until then no phone prefix changes anyone's feed.
-  const region = effectiveAccountRegion(user);
+  const region = resolveInstanceRegionContext(user, discoveryConfig).recommendationRegion;
   const weights = recommendationSettingsForRegion(db, region);
   const videos = rows.map(video => {
     const score = scoreRecommendation(video, affinities, followedCreators, weights);
@@ -552,7 +555,7 @@ app.get('/api/videos/top', (req, res) => {
   if (window === '24h') since = new Date(Date.now() - 86_400_000).toISOString();
   if (window === '7d') since = new Date(Date.now() - 7 * 86_400_000).toISOString();
   const rows = db.prepare(`${videoSelect}
-    WHERE v.status='published' AND v.visibility='public'
+    WHERE v.status='published' AND v.visibility='public' AND (${discoveryPredicate})
     ORDER BY (SELECT COUNT(*) FROM video_views vv WHERE vv.video_id=v.id AND vv.created_at>=?)*50 + v.views DESC
     LIMIT 30`).all(since) as any[];
   res.json({ videos: hydrateVideos(rows) });
@@ -561,7 +564,7 @@ app.get('/api/videos/top', (req, res) => {
 app.get('/api/search', (req, res) => {
   const raw = cleanText(String(req.query.q || ''), 100);
   const q = `%${raw}%`;
-  const videos = db.prepare(videoSelect + ` WHERE v.status='published' AND v.visibility='public' AND (
+  const videos = db.prepare(videoSelect + ` WHERE v.status='published' AND v.visibility='public' AND (${discoveryPredicate}) AND (
     v.title LIKE ? OR v.description LIKE ? OR EXISTS (
       SELECT 1 FROM video_tags vt JOIN tags t ON t.id=vt.tag_id WHERE vt.video_id=v.id AND t.name LIKE ? COLLATE NOCASE
     )) LIMIT 40`).all(q, q, q) as any[];
@@ -587,7 +590,7 @@ app.get('/api/videos/:id', async (req, res) => {
       following: !!db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND creator_id=?').get(user.id, video.creator_id)
     };
   }
-  const related = db.prepare(videoSelect + ` WHERE v.id<>? AND v.status='published' AND v.visibility='public' AND v.category=? ORDER BY v.views DESC LIMIT 10`).all(video.id, video.category) as any[];
+  const related = db.prepare(videoSelect + ` WHERE v.id<>? AND v.status='published' AND v.visibility='public' AND v.category=? AND (${discoveryPredicate}) ORDER BY v.views DESC LIMIT 10`).all(video.id, video.category) as any[];
   const variants = db.prepare('SELECT height,width,bitrate,url,codec FROM video_variants WHERE video_id=? ORDER BY height DESC').all(video.id);
   res.json({ video: hydrateVideo(video), viewer, variants, related: hydrateVideos(related) });
 });
@@ -998,7 +1001,7 @@ app.get('/api/me/playlists', requireAuth, (req, res) => {
   const user = (req as any).user;
   const videoId = typeof req.query.videoId === 'string' ? req.query.videoId : '';
   const audience = ['admin', 'moderator'].includes(user.role) ? 'staff' : 'owner';
-  const base = `SELECT p.*, ${playlistSummaryColumns(audience)}`;
+  const base = `SELECT p.*, ${playlistSummaryColumns(audience, discoveryPredicate)}`;
   const playlists = videoId
     ? db.prepare(base + `,(SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id AND pi.video_id=?) contains_video FROM playlists p WHERE p.owner_id=? ORDER BY p.updated_at DESC`).all(videoId, user.id)
     : db.prepare(base + `,0 contains_video FROM playlists p WHERE p.owner_id=? ORDER BY p.updated_at DESC`).all(user.id);
@@ -1049,7 +1052,7 @@ app.get('/api/playlists/:id', async (req, res) => {
   const viewer = await optionalUser(req);
   if (playlist.visibility === 'private' && viewer?.id !== playlist.owner_id) return res.status(404).json({ error: 'Плейлист не найден' });
   const isStaff = !!viewer && ['moderator', 'admin'].includes(viewer.role);
-  const videos = db.prepare(playlistVideoRowsQuery(videoSelect))
+  const videos = db.prepare(playlistVideoRowsQuery(videoSelect, discoveryPredicate))
     .all(routeParam(req, 'id'), viewer?.id || '', isStaff ? 1 : 0) as any[];
   res.json({ playlist, videos: hydrateVideos(videos) });
 });
@@ -1079,8 +1082,8 @@ app.post('/api/playlists/:id/videos/:videoId', writeLimit, requireAuth, (req, re
 app.get('/api/creator/:username', async (req, res) => {
   const creator = db.prepare(`SELECT id,username,display_name,avatar_url,banner_url,bio,created_at,(SELECT COUNT(*) FROM follows WHERE creator_id=users.id) followers FROM users WHERE username=?`).get(routeParam(req, 'username')) as any;
   if (!creator) return res.status(404).json({ error: 'Автор не найден' });
-  const videos = db.prepare(videoSelect + ` WHERE v.creator_id=? AND v.status='published' AND v.visibility='public' ORDER BY v.published_at DESC`).all(creator.id) as any[];
-  const playlists = db.prepare(`SELECT p.id,p.title,p.description,p.visibility,p.updated_at,${playlistSummaryColumns('public')} FROM playlists p WHERE p.owner_id=? AND p.visibility='public' ORDER BY p.updated_at DESC LIMIT 20`).all(creator.id);
+  const videos = db.prepare(videoSelect + ` WHERE v.creator_id=? AND v.status='published' AND v.visibility='public' AND (${discoveryPredicate}) ORDER BY v.published_at DESC`).all(creator.id) as any[];
+  const playlists = db.prepare(`SELECT p.id,p.title,p.description,p.visibility,p.updated_at,${playlistSummaryColumns('public', discoveryPredicate)} FROM playlists p WHERE p.owner_id=? AND p.visibility='public' ORDER BY p.updated_at DESC LIMIT 20`).all(creator.id);
   const viewer = await optionalUser(req);
   const following = viewer ? !!db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND creator_id=?').get(viewer.id, creator.id) : false;
   res.json({ creator, videos: hydrateVideos(videos), playlists, viewer: { following, isOwner: viewer?.id === creator.id } });
@@ -2043,7 +2046,7 @@ app.patch('/api/mod/videos/:id', ...requireRole('moderator', 'admin'), (req, res
 // Region control plane: policies are stored, but service/CDN shutdown is NOT
 // enforced by this single-server installation (see docs/REGIONS.md).
 app.get('/api/admin/regions', ...requireRole('admin'), (_req, res) => {
-  res.json({ regions: listRegionPolicies(db), serviceEnforcementActive: false, phoneVerificationActive: false });
+  res.json({ regions: listRegionPolicies(db), serviceEnforcementActive: false, phoneVerificationActive: phoneRegionService.enabled, discoveryFilterActive: discoveryConfig.enabled, instanceRegion: discoveryConfig.region });
 });
 app.patch('/api/admin/regions/:code', ...requireRole('admin'), (req, res) => {
   try {
@@ -2068,6 +2071,14 @@ app.patch('/api/admin/regions/:code', ...requireRole('admin'), (req, res) => {
     });
     res.json({ region, serviceEnforcementActive: false });
   } catch (error) { fail(res, error); }
+});
+app.get('/api/admin/regions/preview/:code', ...requireRole('admin'), (req, res) => {
+  const code = routeParam(req, 'code');
+  if (!isRegionCode(code)) return res.status(404).json({error:'Регион не найден'});
+  const videoId = typeof req.query.videoId === 'string' ? req.query.videoId : undefined;
+  if (videoId && !db.prepare('SELECT id FROM videos WHERE id=?').get(videoId)) return res.status(404).json({error:'Видео не найдено'});
+  const context = resolveInstanceRegionContext(null, {enabled:true,region:code});
+  res.set('Cache-Control','no-store').json({context, read:evaluateRegionalAccess(db,context,'GET',videoId), write:evaluateRegionalAccess(db,context,'POST',videoId), previewOnly:true});
 });
 app.get('/api/admin/videos/:id/regions', ...requireRole('admin'), (req, res) => {
   const videoId = routeParam(req, 'id');
