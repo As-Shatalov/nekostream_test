@@ -21,14 +21,14 @@ export function canViewPlaylistVideo(video: VideoAccess | null | undefined, view
 }
 
 /** Content visible to the person opening a playlist, not to the playlist owner. */
-export function playlistVideoRowsQuery(videoSelect: string): string {
+export function playlistVideoRowsQuery(videoSelect: string, discoveryPredicate = '1=1'): string {
   return `${videoSelect} JOIN playlist_items pi ON pi.video_id=v.id
-    WHERE pi.playlist_id=? AND ${VIEWER_VIDEO_IN_PLAYLIST_SQL}
+    WHERE pi.playlist_id=? AND ${VIEWER_VIDEO_IN_PLAYLIST_SQL} AND (${discoveryPredicate})
     ORDER BY pi.position,pi.added_at`;
 }
 
 /** Safe cover/count snippets for creator cards and the owner's dashboard. */
-export function playlistSummaryColumns(audience: 'public' | 'owner' | 'staff'): string {
+export function playlistSummaryColumns(audience: 'public' | 'owner' | 'staff', discoveryPredicate = '1=1'): string {
   const visible = audience === 'staff'
     ? '1=1'
     : audience === 'owner'
@@ -37,8 +37,8 @@ export function playlistSummaryColumns(audience: 'public' | 'owner' | 'staff'): 
 
   return `
     (SELECT COUNT(*) FROM playlist_items pi JOIN videos v ON v.id=pi.video_id
-      WHERE pi.playlist_id=p.id AND ${visible}) item_count,
+      WHERE pi.playlist_id=p.id AND ${visible} AND (${discoveryPredicate})) item_count,
     (SELECT v.thumbnail_url FROM playlist_items pi JOIN videos v ON v.id=pi.video_id
-      WHERE pi.playlist_id=p.id AND ${visible}
+      WHERE pi.playlist_id=p.id AND ${visible} AND (${discoveryPredicate})
       ORDER BY pi.position,pi.added_at LIMIT 1) cover_url`;
 }
