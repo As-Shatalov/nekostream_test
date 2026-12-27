@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from './api.ts';
 
 type RegionCode = 'GLOBAL' | 'EU' | 'RU' | 'OTHER';
@@ -129,47 +129,56 @@ export default function RegionalAdministration() {
   const [regions, setRegions] = useState<RegionConfig[]>([]);
   const [videoId, setVideoId] = useState('');
   const [videoTitle, setVideoTitle] = useState('');
+  const [loadedVideoId, setLoadedVideoId] = useState('');
+  const [discovery, setDiscovery] = useState<{active:boolean;region:string} | null>(null);
+  const requestId = useRef(0);
+  const inputRef = useRef('');
   const [rules, setRules] = useState<VideoRule[]>([]);
   const [error, setError] = useState('');
 
   const loadRegions = async () => {
-    const data = await api<{ regions: RegionConfig[] }>('/api/admin/regions');
+    const data = await api<{ regions: RegionConfig[]; discoveryFilterActive:boolean; instanceRegion:string }>('/api/admin/regions');
     setRegions(data.regions);
+    setDiscovery({active:data.discoveryFilterActive,region:data.instanceRegion});
   };
   useEffect(() => { void loadRegions().catch(err => setError(String(err))); }, []);
 
-  const loadVideo = async () => {
+  const loadVideo = async (target = videoId.trim()) => {
+    if (!target || target !== inputRef.current.trim()) return;
+    const request = ++requestId.current;
     setError('');
-    if (!videoId.trim()) return;
     try {
       const data = await api<{ video: {title:string}; regions: VideoRule[] }>(
-        `/api/admin/videos/${encodeURIComponent(videoId.trim())}/regions`
+        `/api/admin/videos/${encodeURIComponent(target)}/regions`
       );
+      if (request !== requestId.current) return;
+      setLoadedVideoId(target);
       setVideoTitle(data.video.title);
       setRules(data.regions);
     } catch (err) {
-      setVideoTitle(''); setRules([]);
+      if (request !== requestId.current) return;
+      setLoadedVideoId(''); setVideoTitle(''); setRules([]);
       setError(err instanceof Error ? err.message : 'Не удалось получить видео');
     }
   };
 
   return <section className="panel">
     <h2>Региональная архитектура</h2>
-    <p><strong>Подготовка будущих региональных серверов.</strong> Режимы отключения и правила блокировки видео пока НЕ действуют на сайте. Нет SMS-подтверждения и геомаршрутизации. Данные не переносятся между странами.</p>
-    <p>Рекомендации сейчас используют общий алгоритм; региональные коэффициенты станут доступны после привязки подтверждённых регионов к аккаунтам.</p>
+    <p><strong>Фильтр выдачи:</strong> {discovery?.active ? 'включён, регион экземпляра: ' + discovery.region : 'выключен'}. Прямые ссылки, HLS и режимы отключения пока не ограничиваются региональными правилами. Данные не переносятся между странами.</p>
+    <p>Рекомендации используют регион подтверждённого аккаунта. Регион выдачи задаётся на сервере отдельно, не по телефону.</p>
     {error && <p className="danger">{error}</p>}
     {regions.map(region => <RegionPolicyEditor key={region.code} region={region} onSaved={loadRegions} />)}
     <section className="panel">
       <h3>Правила для конкретного видео</h3>
-      <p>Будущие ограничения контента по регионам. Сейчас они сохраняются в базе, но не запрещают фактическое воспроизведение.</p>
+      <p>При включённом фильтре правила hidden и blocked исключают видео из поддерживаемых списков. Фактическое воспроизведение пока не запрещается.</p>
       <div className="inline-create">
-        <input placeholder="ID видео" value={videoId} onChange={event => setVideoId(event.target.value)} />
+        <input placeholder="ID видео" value={videoId} onChange={event => { inputRef.current = event.target.value; ++requestId.current; setVideoId(event.target.value); setLoadedVideoId(''); setVideoTitle(''); setRules([]); }} />
         <button className="secondary" onClick={() => void loadVideo()}>Найти видео</button>
       </div>
       {videoTitle && <h4>{videoTitle}</h4>}
       {!!rules.length && <div className="table-wrap">
         <table><thead><tr><th>Регион</th><th>Правило</th><th>Причина</th><th>Действие</th></tr></thead>
-          <tbody>{rules.map(rule => <VideoRegionRuleEditor key={rule.code} rule={rule} videoId={videoId.trim()} onSaved={loadVideo} />)}</tbody>
+          <tbody>{rules.map(rule => <VideoRegionRuleEditor key={loadedVideoId + ':' + rule.code} rule={rule} videoId={loadedVideoId} onSaved={() => loadVideo(loadedVideoId)} />)}</tbody>
         </table>
       </div>}
     </section>

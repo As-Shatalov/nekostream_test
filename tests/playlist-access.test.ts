@@ -103,3 +103,17 @@ test('inserting a video checks access; removal of existing item remains separate
   assert.equal(canViewPlaylistVideo(undefined,{id:'alice',role:'user'}),false);
   assert.equal(canViewPlaylistVideo({creator_id:'bob',status:'processing',visibility:'public'},null),false);
 });
+
+test('regional playlist filter preserves privacy and filters counts and covers', async () => {
+  const {discoveryVideoPredicate}=await import('../src/server/region-router.ts');
+  const db=seededDb();
+  try {
+    db.exec("CREATE TABLE video_region_rules(video_id TEXT,region_code TEXT,mode TEXT); INSERT INTO video_region_rules VALUES ('visible','EU','hidden'),('unlisted','GLOBAL','blocked')");
+    const predicate=discoveryVideoPredicate({enabled:true,region:'EU'});
+    const rows=db.prepare(playlistVideoRowsQuery(videoSelect,predicate)).all('public-list','',0);
+    assert.deepEqual(rows.map(row=>row.id),['foreign-public']);
+    const summary=db.prepare(`SELECT ${playlistSummaryColumns('public',predicate)} FROM playlists p WHERE p.id=?`).get('public-list') as {item_count:number;cover_url:string};
+    assert.equal(summary.item_count,1);
+    assert.equal(summary.cover_url,'/foreign-public.jpg');
+  } finally {db.close();}
+});

@@ -5,7 +5,7 @@ type Account = Parameters<typeof effectiveAccountRegion>[0];
 export type RegionContext = {
   recommendationRegion: RegionCode;
   accessRegion: RegionCode;
-  accessSource: 'trusted_edge' | 'unknown';
+  accessSource: 'trusted_edge' | 'configured_instance' | 'unknown';
 };
 
 /** trustedCountryRegion must originate from server-controlled infrastructure,
@@ -46,4 +46,36 @@ export function evaluateRegionalAccess(db: DatabaseSync, context: RegionContext,
     // No physical storage routing or HTTP enforcement is enabled here.
     storageRoutingActive: false as const
   };
+}
+
+/** Optional, server-owned deployment scope; never read it from HTTP headers.
+ * A fixed instance region is not the visitor's geographic location. */
+export function readDiscoveryConfig(env: {REGION_DISCOVERY_FILTER?: string; REGION_INSTANCE_CODE?: string}) {
+  const enabled = env.REGION_DISCOVERY_FILTER ?? 'false';
+  const region = env.REGION_INSTANCE_CODE ?? 'GLOBAL';
+  if (!['true','false'].includes(enabled)) throw new Error('REGION_DISCOVERY_FILTER must be true or false');
+  if (!isRegionCode(region)) throw new Error('Invalid REGION_INSTANCE_CODE');
+  return { enabled: enabled === 'true', region };
+}
+export type DiscoveryConfig = ReturnType<typeof readDiscoveryConfig>;
+
+export function resolveInstanceRegionContext(account: Account, config: DiscoveryConfig): RegionContext {
+  const context = resolveRegionContext(account);
+  if (config.enabled && config.region !== 'GLOBAL') {
+    return {...context, accessRegion:config.region, accessSource:'configured_instance'};
+  }
+  return context;
+}
+
+// Fixed SQL literals selected from an allowlist; never concatenate request data.
+const discoveryRegionSql: Record<RegionCode, string> = {
+  GLOBAL: "'GLOBAL'", EU: "'EU'", RU: "'RU'", OTHER: "'OTHER'"
+};
+/** Applies to SELECTs with videos aliased as v. Does not grant access or enforce playback. */
+export function discoveryVideoPredicate(config: DiscoveryConfig): string {
+  if (!config.enabled) return '1=1';
+  if (!isRegionCode(config.region)) throw new Error('Invalid discovery region');
+  return `NOT EXISTS (SELECT 1 FROM video_region_rules rr
+    WHERE rr.video_id=v.id AND rr.region_code IN ('GLOBAL',${discoveryRegionSql[config.region]})
+    AND rr.mode IN ('hidden','blocked'))`;
 }
