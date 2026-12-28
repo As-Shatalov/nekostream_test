@@ -21,12 +21,14 @@ import { isRegionCode, scoreRecommendation } from './region-policy.ts';
 import { readDiscoveryConfig, resolveInstanceRegionContext, discoveryVideoPredicate, evaluateRegionalAccess } from './region-router.ts';
 import { listRegionPolicies, listVideoRegionRules, recommendationSettingsForRegion, updateRegionPolicy, updateVideoRegionRule } from './region-store.ts';
 import { readPlaybackConfig, canPlayVideo, createVideoMediaGuard } from './video-playback-access.ts';
+import { readServiceConfig, regionalServiceStatus, createRegionalServiceGuard, REGIONAL_SERVICE_MOUNTS } from './region-service.ts';
 import { createPhoneRegionService, PhoneIdentityError } from './phone-identity.ts';
 import { createTwilioPhoneProvider, PhoneProviderError } from './phone-provider.ts';
 
 const discoveryConfig = readDiscoveryConfig({REGION_DISCOVERY_FILTER: process.env.REGION_DISCOVERY_FILTER, REGION_INSTANCE_CODE: process.env.REGION_INSTANCE_CODE});
 const discoveryPredicate = discoveryVideoPredicate(discoveryConfig);
 const playbackConfig = readPlaybackConfig(discoveryConfig, process.env.REGION_PLAYBACK_ENFORCEMENT);
+const serviceConfig = readServiceConfig(discoveryConfig.region, process.env.REGION_SERVICE_ENFORCEMENT);
 const app = express();
 const port = Number(process.env.PORT || 4000);
 const uploadsDir = resolve('./data/uploads');
@@ -154,9 +156,11 @@ app.use(helmet({
     }
   }
 }));
+app.use(cookieParser());
+// Gate API and protected media before body parsing or upload middleware.
+app.use([...REGIONAL_SERVICE_MOUNTS], createRegionalServiceGuard(db, serviceConfig, optionalUser));
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
-app.use(cookieParser());
 
 app.use('/uploads', createVideoMediaGuard(db, playbackConfig, 'uploads', optionalUser),
   express.static(uploadsDir, { cacheControl: false, index: false, redirect: false, fallthrough: false, dotfiles: 'deny' }));
@@ -357,6 +361,11 @@ app.get('/api/health', (_req, res) => res.json({
   version: APP_VERSION,
   workers: Number(process.env.TRANSCODE_WORKERS || 1)
 }));
+
+app.get('/api/region/status', (_req, res) => {
+  const { enforcementActive, region, effectiveMode } = regionalServiceStatus(db, serviceConfig);
+  res.set('Cache-Control','private, no-store').json({enforcementActive,region,effectiveMode});
+});
 
 app.get('/api/meta/categories', (_req, res) => {
   const categories = db.prepare('SELECT id,slug,name,description FROM categories WHERE active=1 ORDER BY sort_order,name').all();
@@ -2018,10 +2027,10 @@ app.patch('/api/mod/videos/:id', ...requireRole('moderator', 'admin'), (req, res
   } catch (error) { fail(res, error); }
 });
 
-// Region control plane: policies are stored, but service/CDN shutdown is NOT
-// enforced by this single-server installation (see docs/REGIONS.md).
+// Region control plane remains reachable to authenticated administrators.
+// HTTP gating is optional; physical server/CDN shutdown is not implemented.
 app.get('/api/admin/regions', ...requireRole('admin'), (_req, res) => {
-  res.json({ regions: listRegionPolicies(db), serviceEnforcementActive: false, phoneVerificationActive: phoneRegionService.enabled, discoveryFilterActive: discoveryConfig.enabled, playbackEnforcementActive: playbackConfig.playbackEnabled, instanceRegion: discoveryConfig.region });
+  res.json({ regions: listRegionPolicies(db), serviceEnforcementActive: serviceConfig.enabled, serviceStatus: regionalServiceStatus(db,serviceConfig), phoneVerificationActive: phoneRegionService.enabled, discoveryFilterActive: discoveryConfig.enabled, playbackEnforcementActive: playbackConfig.playbackEnabled, instanceRegion: discoveryConfig.region });
 });
 app.patch('/api/admin/regions/:code', ...requireRole('admin'), (req, res) => {
   try {
@@ -2042,9 +2051,9 @@ app.patch('/api/admin/regions/:code', ...requireRole('admin'), (req, res) => {
     const region = updateRegionPolicy(db, code, data, actor.id);
     audit(actor.id, 'admin.region.policy', 'region', code, {
       serviceMode: region.serviceMode, recommendationOverride: region.recommendationOverride,
-      serviceEnforcementActive: false
+      serviceEnforcementActive: serviceConfig.enabled
     });
-    res.json({ region, serviceEnforcementActive: false });
+    res.json({ region, serviceEnforcementActive: serviceConfig.enabled, serviceStatus: regionalServiceStatus(db,serviceConfig) });
   } catch (error) { fail(res, error); }
 });
 app.get('/api/admin/regions/preview/:code', ...requireRole('admin'), (req, res) => {
