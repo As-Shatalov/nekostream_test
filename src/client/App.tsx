@@ -221,6 +221,16 @@ function Shell() {
   const [dark, setDark] = useState(() => localStorage.getItem('theme') === 'dark');
   const [mobile, setMobile] = useState(false);
   const [unread, setUnread] = useState(0);
+  const [serviceStatus, setServiceStatus] = useState<{region:string;effectiveMode:'active'|'read_only'|'disabled'} | null>(null);
+
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => api<{region:string;effectiveMode:'active'|'read_only'|'disabled'}>('/api/region/status')
+      .then(status => { if (alive) setServiceStatus(status); }).catch(() => { if (alive) setServiceStatus(null); });
+    void refresh();
+    const timer = window.setInterval(refresh, 15_000);
+    return () => { alive = false; window.clearInterval(timer); };
+  }, [loc.pathname, loc.search]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = dark ? 'dark' : 'light';
@@ -284,7 +294,12 @@ function Shell() {
         <button className="mobile-logout" onClick={() => { setMobile(false); void logout(); }}>Выйти</button>
       </>}
     </div>}
-    <main><Outlet /></main>
+    <main>
+      {serviceStatus?.effectiveMode === 'read_only' && <div className="page"><div className="error-box" role="status">Регион {serviceStatus.region}: временно доступен только просмотр. Изменения и новые загрузки приостановлены.</div></div>}
+      {serviceStatus?.effectiveMode === 'disabled' && !(user?.role === 'admin' && /^\/admin\/?$/i.test(loc.pathname))
+        ? <div className="page-center"><AlertTriangle /><h2>Регион временно недоступен</h2><p>Обслуживание региона {serviceStatus.region} приостановлено. Статус обновляется автоматически.</p>{user?.role === 'admin' ? <Link className="primary" to="/admin?tab=regions">Управление регионами</Link> : !user ? <Link to="/auth">Вход в аккаунт</Link> : null}</div>
+        : <Outlet />}
+    </main>
     <nav className="bottom-nav" aria-label="Основная навигация">
       <Link className={active('/')} to="/"><Home /><span>Главная</span></Link>
       <Link className={active('/top')} to="/top"><Sparkles /><span>Топ</span></Link>
