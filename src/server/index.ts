@@ -20,11 +20,13 @@ import { ChunkUploadError, storeUploadChunk } from './upload-chunks.ts';
 import { isRegionCode, scoreRecommendation } from './region-policy.ts';
 import { readDiscoveryConfig, resolveInstanceRegionContext, discoveryVideoPredicate, evaluateRegionalAccess } from './region-router.ts';
 import { listRegionPolicies, listVideoRegionRules, recommendationSettingsForRegion, updateRegionPolicy, updateVideoRegionRule } from './region-store.ts';
+import { readPlaybackConfig, canPlayVideo, createVideoMediaGuard } from './video-playback-access.ts';
 import { createPhoneRegionService, PhoneIdentityError } from './phone-identity.ts';
 import { createTwilioPhoneProvider, PhoneProviderError } from './phone-provider.ts';
 
 const discoveryConfig = readDiscoveryConfig({REGION_DISCOVERY_FILTER: process.env.REGION_DISCOVERY_FILTER, REGION_INSTANCE_CODE: process.env.REGION_INSTANCE_CODE});
 const discoveryPredicate = discoveryVideoPredicate(discoveryConfig);
+const playbackConfig = readPlaybackConfig(discoveryConfig, process.env.REGION_PLAYBACK_ENFORCEMENT);
 const app = express();
 const port = Number(process.env.PORT || 4000);
 const uploadsDir = resolve('./data/uploads');
@@ -156,37 +158,11 @@ app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 app.use(cookieParser());
 
-async function canAccessStoredVideo(req: Request, video: any) {
-  if (!video) return false;
-  if (video.status === 'published' && ['public', 'unlisted'].includes(video.visibility)) return true;
-  const user = await optionalUser(req);
-  if (!user) return false;
-  return user.id === video.creator_id || ['moderator', 'admin'].includes(user.role);
-}
+app.use('/uploads', createVideoMediaGuard(db, playbackConfig, 'uploads', optionalUser),
+  express.static(uploadsDir, { cacheControl: false, index: false, redirect: false, fallthrough: false, dotfiles: 'deny' }));
 
-app.use('/uploads', async (req, res, next) => {
-  try {
-    const publicPath = `/uploads${req.path.startsWith('/') ? req.path : `/${req.path}`}`;
-    const video = db.prepare(`
-      SELECT id,creator_id,status,visibility
-      FROM videos
-      WHERE original_video_url=? OR thumbnail_url=?
-      LIMIT 1
-    `).get(publicPath, publicPath) as any;
-    if (!(await canAccessStoredVideo(req, video))) return res.status(404).end();
-    next();
-  } catch (error) { next(error); }
-}, express.static(uploadsDir, { maxAge: '1h', fallthrough: false, dotfiles: 'deny' }));
-
-app.use('/media', async (req, res, next) => {
-  try {
-    const videoId = req.path.split('/').filter(Boolean)[0] || '';
-    const video = db.prepare('SELECT id,creator_id,status,visibility FROM videos WHERE id=?').get(videoId) as any;
-    if (!(await canAccessStoredVideo(req, video))) return res.status(404).end();
-    next();
-  } catch (error) { next(error); }
-}, express.static(mediaDir, { maxAge: '1h', fallthrough: false, dotfiles: 'deny' }));
-
+app.use('/media', createVideoMediaGuard(db, playbackConfig, 'media', optionalUser),
+  express.static(mediaDir, { cacheControl: false, index: false, redirect: false, fallthrough: false, dotfiles: 'deny' }));
 
 app.use('/bug-media', async (req, res, next) => {
   try {
@@ -576,9 +552,8 @@ app.get('/api/search', (req, res) => {
 app.get('/api/videos/:id', async (req, res) => {
   const video = db.prepare(videoSelect + ' WHERE v.id=?').get(routeParam(req, 'id')) as any;
   const user = await optionalUser(req);
-  const staffOrOwner = !!user && (user.id === video?.creator_id || ['moderator', 'admin'].includes(user.role));
-  const normallyVisible = !!video && video.status === 'published' && ['public', 'unlisted'].includes(video.visibility);
-  if (!video || (!normallyVisible && !staffOrOwner)) return res.status(404).json({ error: 'Видео не найдено' });
+  res.set('Cache-Control','private, no-store');
+  if (!canPlayVideo(db, playbackConfig, video, user)) return res.status(404).json({ error: 'Видео не найдено' });
   let viewer = { liked: false, disliked: false, favorite: false, watchLater: false, following: false };
   if (user) {
     const reaction = db.prepare('SELECT reaction FROM video_reactions WHERE user_id=? AND video_id=?').get(user.id, video.id) as any;
@@ -2046,7 +2021,7 @@ app.patch('/api/mod/videos/:id', ...requireRole('moderator', 'admin'), (req, res
 // Region control plane: policies are stored, but service/CDN shutdown is NOT
 // enforced by this single-server installation (see docs/REGIONS.md).
 app.get('/api/admin/regions', ...requireRole('admin'), (_req, res) => {
-  res.json({ regions: listRegionPolicies(db), serviceEnforcementActive: false, phoneVerificationActive: phoneRegionService.enabled, discoveryFilterActive: discoveryConfig.enabled, instanceRegion: discoveryConfig.region });
+  res.json({ regions: listRegionPolicies(db), serviceEnforcementActive: false, phoneVerificationActive: phoneRegionService.enabled, discoveryFilterActive: discoveryConfig.enabled, playbackEnforcementActive: playbackConfig.playbackEnabled, instanceRegion: discoveryConfig.region });
 });
 app.patch('/api/admin/regions/:code', ...requireRole('admin'), (req, res) => {
   try {
@@ -2084,7 +2059,7 @@ app.get('/api/admin/videos/:id/regions', ...requireRole('admin'), (req, res) => 
   const videoId = routeParam(req, 'id');
   const video = db.prepare('SELECT id,title FROM videos WHERE id=?').get(videoId);
   if (!video) return res.status(404).json({ error: 'Видео не найдено' });
-  res.json({ video, regions: listVideoRegionRules(db, videoId), enforcementActive: false });
+  res.json({ video, regions: listVideoRegionRules(db, videoId), enforcementActive: playbackConfig.playbackEnabled });
 });
 app.put('/api/admin/videos/:id/regions/:code', ...requireRole('admin'), (req, res) => {
   try {
@@ -2101,9 +2076,9 @@ app.put('/api/admin/videos/:id/regions/:code', ...requireRole('admin'), (req, re
     const actor = (req as any).user;
     updateVideoRegionRule(db, videoId, code, data.mode, data.reason, actor.id);
     audit(actor.id, 'admin.region.video_rule', 'video', videoId, {
-      region: code, mode: data.mode, reason: data.reason, enforcementActive: false
+      region: code, mode: data.mode, reason: data.reason, enforcementActive: playbackConfig.playbackEnabled
     });
-    res.json({ ok: true, regions: listVideoRegionRules(db, videoId), enforcementActive: false });
+    res.json({ ok: true, regions: listVideoRegionRules(db, videoId), enforcementActive: playbackConfig.playbackEnabled });
   } catch (error) { fail(res, error); }
 });
 

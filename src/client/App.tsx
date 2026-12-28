@@ -2110,6 +2110,19 @@ function BugReportPage() {
 }
 
 function AdminPage() {
+  const [params, setParams] = useSearchParams();
+  const regions = params.get('tab') === 'regions';
+  return <div className="page">
+    <SectionTitle icon={<Crown />} title="Администрация" sub="Управление платформой и региональными настройками." />
+    <nav className="segmented" aria-label="Разделы администрации">
+      <button type="button" className={!regions ? 'on' : ''} aria-pressed={!regions} onClick={() => setParams({tab:'overview'})}>Общее управление</button>
+      <button type="button" className={regions ? 'on' : ''} aria-pressed={regions} onClick={() => setParams({tab:'regions'})}>Регионы</button>
+    </nav>
+    {regions ? <RegionalAdministration /> : <AdminOverview />}
+  </div>;
+}
+
+function AdminOverview() {
   const [stats, setStats] = useState<any>(null); const [users, setUsers] = useState<any[]>([]); const [logs, setLogs] = useState<any[]>([]); const [jobs, setJobs] = useState<any[]>([]); const [categories, setCategories] = useState<any[]>([]); const [bugs, setBugs] = useState<any[]>([]); const [newCategory, setNewCategory] = useState('');
   const [selectedBug, setSelectedBug] = useState<any>(null); const [bugEvents, setBugEvents] = useState<any[]>([]); const [bugStatus, setBugStatus] = useState('open'); const [bugNotes, setBugNotes] = useState(''); const [bugFixedVersion, setBugFixedVersion] = useState(''); const [bugCommit, setBugCommit] = useState(''); const [bugSaving, setBugSaving] = useState(false);
   const load = () => Promise.all([api('/api/admin/dashboard'), api('/api/admin/users'), api('/api/admin/audit'), api('/api/admin/processing'), api('/api/admin/categories'), api('/api/admin/bugs')]).then(([a, b, c, d, e, f]: any) => { setStats(a); setUsers(b.users); setLogs(c.logs); setJobs(d.jobs); setCategories(e.categories); setBugs(f.bugs); });
@@ -2145,8 +2158,7 @@ function AdminPage() {
       setSelectedBug(refreshed.bug); setBugEvents(refreshed.events || []); setBugStatus(refreshed.bug.status); setBugNotes(refreshed.bug.admin_notes || ''); setBugFixedVersion(refreshed.bug.fixed_in_version || ''); setBugCommit(refreshed.bug.linked_commit || '');
     } finally { setBugSaving(false); }
   };
-  return <div className="page"><SectionTitle icon={<Crown />} title="Администрация" sub="Права, баг-репорты, очередь обработки, категории и аудит." />{stats && <div className="stat-grid"><Stat n={stats.users} label="Пользователи" /><Stat n={stats.videos} label="Видео" /><Stat n={stats.views} label="Просмотры" /><Stat n={stats.reports} label="Жалобы" /><Stat n={stats.bugs} label="Баги" /><Stat n={stats.queued} label="В очереди" /><Stat n={stats.processing} label="Кодируется" /></div>}
-    <RegionalAdministration />
+  return <>{stats && <div className="stat-grid"><Stat n={stats.users} label="Пользователи" /><Stat n={stats.videos} label="Видео" /><Stat n={stats.views} label="Просмотры" /><Stat n={stats.reports} label="Жалобы" /><Stat n={stats.bugs} label="Баги" /><Stat n={stats.queued} label="В очереди" /><Stat n={stats.processing} label="Кодируется" /></div>}
     <section className="panel"><div className="panel-heading"><div><h2>Баг-репорты</h2><p>Нажми «Подробнее», чтобы увидеть шаги, окружение, устройство и ответить пользователю.</p></div></div><div className="table-wrap"><table><thead><tr><th>Важность</th><th>Проблема</th><th>Автор</th><th>Устройство</th><th>Статус</th><th>Дата</th><th></th></tr></thead><tbody>{bugs.map(bug => <tr key={bug.id}><td><span className={`severity ${bug.severity}`}>{bug.severity}</span></td><td><b>{bug.title}</b><small>{bug.description}</small></td><td>{bug.reporter_name}<small>@{bug.reporter_username}</small></td><td><span className="device-summary">{bugDeviceSummary(bug.client_context)}</span></td><td><span className={`bug-status ${bug.status}`}>{bug.status}</span></td><td>{date(bug.created_at)}</td><td><button onClick={() => void openBug(bug.id)}>Подробнее</button></td></tr>)}</tbody></table></div>{!bugs.length && <div className="empty">Баг-репортов пока нет. Подозрительно спокойно.</div>}</section>
     <section className="panel"><h2>Очередь обработки</h2><div className="table-wrap"><table><thead><tr><th>Видео</th><th>Автор</th><th>Статус</th><th>Стадия</th><th>Энкодер</th><th>Прогресс</th><th></th></tr></thead><tbody>{jobs.map(job => <tr key={job.id}><td>{job.title}</td><td>{job.creator_name}</td><td>{job.status}</td><td>{stageLabel(job.stage)}</td><td>{job.encoder_name ? `${job.encoder_kind === 'gpu' ? 'GPU' : 'CPU'} · ${job.encoder_name}${job.fallback_used ? ' (fallback)' : ''}` : '—'}</td><td>{job.progress}%</td><td><div className="table-actions">{['queued','processing'].includes(job.status) && <button onClick={() => cancelAdminJob(job.id)}>Отменить</button>}{['failed','cancelled'].includes(job.status) && <button onClick={() => retry(job.id)}>Повторить</button>}</div></td></tr>)}</tbody></table></div></section>
     <section className="panel"><h2>Категории</h2><form className="inline-create" onSubmit={createCategory}><input value={newCategory} onChange={e => setNewCategory(e.target.value)} placeholder="Новая категория" /><button className="primary">Добавить</button></form><div className="category-admin-list">{categories.map(category => <div key={category.id}><div><strong>{category.name}</strong><span>{category.description}</span></div><button className={category.active ? 'secondary' : 'primary'} onClick={() => toggleCategory(category)}>{category.active ? 'Отключить' : 'Включить'}</button></div>)}</div></section>
@@ -2176,7 +2188,7 @@ function AdminPage() {
         <div className="bug-detail-actions"><button onClick={() => setSelectedBug(null)}>Закрыть</button><button className="primary" disabled={bugSaving} onClick={() => void saveBug()}>{bugSaving ? <><LoaderCircle className="spin" />Сохраняем…</> : <><Save />Сохранить</>}</button></div>
       </section>
     </div>}
-  </div>;
+  </>;
 }
 
 function SquadsPage() {
