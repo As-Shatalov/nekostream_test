@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { openDatabase, databasePath } from '../src/server/database/connection.ts';
+import { schema } from '../src/server/database/schema.ts';
 import { initializeSchema } from '../src/server/database/migrations.ts';
 import { createTagRepository } from '../src/server/database/tags.ts';
 import { createNotificationRepository } from '../src/server/database/notifications.ts';
@@ -18,8 +19,11 @@ function addUserVideo(db:DatabaseSync){
 }
 function legacy(db:DatabaseSync){
   // Reproduce the historical video_views layout lacking the new credit columns.
-  db.exec(`CREATE TABLE video_views (
-    id TEXT PRIMARY KEY, video_id TEXT NOT NULL, user_id TEXT,
+  db.exec(schema);
+  addUserVideo(db);
+  db.exec(`DROP TABLE video_views;
+  CREATE TABLE video_views (
+    id TEXT PRIMARY KEY, video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE, user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
     session_id TEXT NOT NULL, watch_seconds INTEGER NOT NULL DEFAULT 0,
     completion REAL NOT NULL DEFAULT 0, created_at TEXT NOT NULL
   );
@@ -80,6 +84,8 @@ test('legacy view schema gets missing columns before index and backfills old cre
     db.exec("UPDATE video_views SET watch_seconds=10 WHERE id='short'");
     initializeSchema(db);
     assert.equal(db.prepare("SELECT counted FROM video_views WHERE id='short'").get()?.counted,0);
+    assert.equal(db.prepare("SELECT views FROM videos WHERE id='v'").get()?.views,7);
+    assert.equal(db.prepare('PRAGMA foreign_key_check').all().length,0);
   }finally{db.close();}
 });
 
