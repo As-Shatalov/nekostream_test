@@ -12,6 +12,7 @@
 | `npm run dev:web` | Только Vite |
 | `npm run build` | Проверка TypeScript и сборка веб-интерфейса |
 | `npm start` | Запуск API (готовая сборка dist обслуживается сервером) |
+| `npm run storage:doctor` | Проверка конфигурации локального хранилища |
 | `npm run ffmpeg:doctor` | Проверка FFmpeg, FFprobe, энкодеров и тестового HLS |
 | `npm run make-admin -- your@email.com` | Назначить admin существующему аккаунту; только для оператора с доступом к серверу |
 
@@ -35,6 +36,7 @@ JWT_SECRET и PHONE_HASH_SECRET должны различаться; ключ т
 | `npm run test:files` | Сигнатуры файлов |
 | `npm run test:backup` | Резервное копирование |
 | `npm run test:nodes` | Реестр серверов |
+| `npm run test:storage` | Локальный адаптер хранилища |
 
 ## Резервное копирование
 
@@ -48,6 +50,10 @@ npm run backup:restore -- ./backups/neko-001 ./data_restored_001
 ```
 
 Имена назначения должны быть новыми. Восстановление не перезаписывает рабочую data. .env сохраняется отдельно. [Полная инструкция](BACKUP_RESTORE.md).
+
+## Хранилище медиа
+
+По умолчанию MEDIA_STORAGE_DRIVER=local, MEDIA_STORAGE_ROOT=./data. Перед сменой корня останови сервер и обработчики, сохрани резервную копию и перенеси все пять каталогов. Диагностика: `npm run storage:doctor`. DATABASE_FILE независим от медиакорня. [Инструкция](STORAGE.md).
 
 ## Региональные настройки
 

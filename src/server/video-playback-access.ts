@@ -1,5 +1,6 @@
 import type { DatabaseSync } from 'node:sqlite';
 import type { Request, RequestHandler } from 'express';
+import { validStorageSegment } from './storage.ts';
 import { canViewPlaylistVideo } from './playlist-access.ts';
 import { resolveContentMode, type DiscoveryConfig } from './region-router.ts';
 
@@ -28,7 +29,7 @@ export function canonicalMediaPath(path: string, kind: 'uploads' | 'media'): str
   if (!path.startsWith('/')) return null;
   const segments = path.slice(1).split('/');
   if ((kind === 'uploads' && segments.length !== 1) || (kind === 'media' && segments.length < 2)) return null;
-  if (segments.some(s => !/^[A-Za-z0-9_-][A-Za-z0-9_.-]*$/.test(s) || s.endsWith('.'))) return null;
+  if (segments.some(s => !validStorageSegment(s))) return null;
   return segments;
 }
 

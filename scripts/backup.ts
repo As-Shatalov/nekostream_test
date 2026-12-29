@@ -1,12 +1,13 @@
 import 'dotenv/config';
 import { resolve } from 'node:path';
+import { getLocalStorage } from '../src/server/storage.ts';
 import { createOfflineBackup, verifyBackup, restoreBackup } from '../src/server/offline-backup.ts';
 
 async function main() {
   const [command,...args]=process.argv.slice(2);
   if(command==='create' && args.length===2 && args[1]==='--offline') {
     const result=await createOfflineBackup({
-      dataDir:resolve('./data'),
+      dataDir:getLocalStorage().root,
       databaseFile:resolve(process.env.DATABASE_FILE || './data/nekostream.db'),
       destination:args[0]
     });

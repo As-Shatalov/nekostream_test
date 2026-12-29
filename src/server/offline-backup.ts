@@ -3,7 +3,9 @@ import { constants, chmodSync, copyFileSync, createReadStream, existsSync, lstat
 import { createHash } from 'node:crypto';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
-export const MEDIA_DIRS = ['uploads','transcoded','bug-reports','profile-media','upload-sessions'] as const;
+import { STORAGE_AREAS } from './storage.ts';
+
+export const MEDIA_DIRS = STORAGE_AREAS;
 const DB_NAME = 'nekostream.db';
 type Entry = { path: string; bytes: number; sha256: string };
 type Manifest = { format: 1; createdAt: string; files: Entry[] };
