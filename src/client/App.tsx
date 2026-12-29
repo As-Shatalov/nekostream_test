@@ -1,9 +1,6 @@
 import {
   useEffect,
-  useMemo,
-  useRef,
   useState,
-  type DragEvent,
   type FormEvent,
   type ReactNode
 } from 'react';
@@ -18,10 +15,10 @@ import {
   useParams,
   useSearchParams
 } from 'react-router-dom';
-import { api, date, fmt, uploadForm, uploadVideoChunks, type ChunkUploadSession } from './api.ts';
+import { api, date, fmt, uploadForm } from './api.ts';
 import type { User, TagT, VideoT, CategoryT, CommentT } from './types.ts';
 import { AuthContext, useAuth } from './auth/context.ts';
-import { PageLoader, ErrorBox, SafeThumb, SectionTitle, VideoCard, VideoGrid, VIDEO_PLACEHOLDER, Stat } from './components/common.tsx';
+import { PageLoader, ErrorBox, SafeThumb, SectionTitle, VideoCard, VideoGrid, Stat } from './components/common.tsx';
 import { VideoPlayer } from './features/player/VideoPlayer.tsx';
 import { AdminPage } from './features/admin/AdminPage.tsx';
 import { ModerationPage } from './features/moderation/ModerationPage.tsx';
@@ -42,14 +39,12 @@ import {
   Crown,
   Edit3,
   Eye,
-  FileVideo2,
   Flag,
   FolderPlus,
   Heart,
   History,
   Home,
   ImageIcon,
-  Library,
   ListVideo,
   LoaderCircle,
   LogIn,
@@ -59,10 +54,8 @@ import {
   MessageCircle,
   MoreHorizontal,
   Moon,
-  Paperclip,
   Play,
   Radio,
-  RefreshCw,
   Reply,
   Save,
   Search,
