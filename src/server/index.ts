@@ -5,4 +5,10 @@ const port = Number(process.env.PORT || 4000);
 const {app,startUploadCleanup}=createApp();
 const stopUploadCleanup=startUploadCleanup();
 
-
+const server=app.listen(port, '127.0.0.1', () => {
+  console.log(`NekoStream API: http://127.0.0.1:${port}`);
+  void startTranscodeWorkers()
+    .then(info => console.log(`Transcoder ready: ${info.encoder.label}; workers=${info.workers}`))
+    .catch(error => console.error('[transcoder] Не удалось запустить workers:', error));
+});
+server.once('close',stopUploadCleanup);
