@@ -1104,12 +1104,12 @@ app.post('/api/streams/:id/chat', writeLimit, requireAuth, (req, res) => {
 });
 
 // UPLOAD / STUDIO
-const storage = multer.diskStorage({
+const videoUploadStorage = multer.diskStorage({
   destination: uploadsDir,
   filename: (_req, file, callback) => callback(null, `${Date.now()}-${uid()}${safeUploadExtension(file)}`)
 });
 const upload = multer({
-  storage,
+  storage: videoUploadStorage,
   limits: { fileSize: MAX_VIDEO_UPLOAD_BYTES, files: 2, fields: 20 },
   fileFilter: (_req, file, callback) => {
     const videoMimes = ['video/mp4', 'video/webm', 'application/x-mpegURL', 'application/vnd.apple.mpegurl', 'application/octet-stream'];
