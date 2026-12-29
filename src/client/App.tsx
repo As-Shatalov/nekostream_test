@@ -1,6 +1,4 @@
 import {
-  createContext,
-  useContext,
   useEffect,
   useMemo,
   useRef,
@@ -20,8 +18,11 @@ import {
   useParams,
   useSearchParams
 } from 'react-router-dom';
-import Hls from 'hls.js';
 import { api, date, fmt, uploadForm, uploadVideoChunks, type ChunkUploadSession } from './api.ts';
+import type { User, TagT, VideoT, CategoryT, CommentT } from './types.ts';
+import { AuthContext, useAuth } from './auth/context.ts';
+import { PageLoader, ErrorBox, SafeThumb, SectionTitle, VideoCard, VideoGrid, VIDEO_PLACEHOLDER } from './components/common.tsx';
+import { VideoPlayer } from './features/player/VideoPlayer.tsx';
 import RegionalAdministration from './RegionalAdministration.tsx';
 import RegionIdentitySettings from './RegionIdentitySettings.tsx';
 import {
@@ -80,79 +81,7 @@ import {
   X
 } from 'lucide-react';
 
-type User = {
-  id: string;
-  email: string;
-  username: string;
-  display_name: string;
-  avatar_url: string;
-  banner_url: string;
-  bio: string;
-  comment_name_mode?: 'display_name' | 'username';
-  role: 'user' | 'moderator' | 'admin';
-};
 
-type TagT = { id?: string; name: string; slug?: string; source?: string };
-type VideoT = {
-  id: string;
-  creator_id: string;
-  title: string;
-  description: string;
-  video_url: string;
-  original_video_url?: string;
-  hls_master_url?: string;
-  thumbnail_url: string;
-  thumbnail_source?: 'auto' | 'upload' | 'video';
-  thumbnail_time_seconds?: number | null;
-  category: string;
-  views: number;
-  likes: number;
-  dislikes: number;
-  favorites_count: number;
-  comments_count: number;
-  published_at: string;
-  username: string;
-  creator_name: string;
-  creator_avatar: string;
-  status?: string;
-  visibility?: string;
-  duration_seconds?: number;
-  why_recommended?: string;
-  recommendation_score?: number;
-  tags?: TagT[];
-  processing_progress?: number;
-  processing_stage?: string;
-  processing_error?: string | null;
-  followers?: number;
-  moderation_state?: 'active' | 'restricted' | 'removed';
-  moderation_reason?: string;
-  moderated_at?: string | null;
-  queuePosition?: number | null;
-  job?: any;
-};
-type CategoryT = { id: string; slug: string; name: string; description?: string; active?: number };
-type CommentT = {
-  id: string;
-  video_id: string;
-  user_id: string;
-  parent_id: string | null;
-  body: string;
-  likes: number;
-  dislikes: number;
-  hidden: number;
-  pinned: number;
-  created_at: string;
-  username: string;
-  display_name: string;
-  avatar_url: string;
-  comment_name_mode?: 'display_name' | 'username';
-  author_label?: string;
-  viewer_reaction?: 'like' | 'dislike' | 'none';
-};
-type AuthCtx = { user: User | null; loading: boolean; refresh: () => Promise<void>; logout: () => Promise<void> };
-
-const AuthContext = createContext<AuthCtx>({ user: null, loading: true, refresh: async () => {}, logout: async () => {} });
-const useAuth = () => useContext(AuthContext);
 const fallbackCategories = ['Anime', 'Games', 'Music', 'Tech', 'Art', 'Education', 'IRL'];
 
 function App() {
@@ -310,34 +239,6 @@ function Shell() {
   </div>;
 }
 
-function PageLoader() { return <div className="page-center"><div className="loader" /><span>Загрузка…</span></div>; }
-function ErrorBox({ message }: { message: string }) { return <div className="error-box">{message}</div>; }
-const VIDEO_PLACEHOLDER = '/video-placeholder.svg';
-function SafeThumb({ src, alt = '', className, loading = 'lazy' }: { src?: string | null; alt?: string; className?: string; loading?: 'eager' | 'lazy' }) {
-  return <img
-    src={src || VIDEO_PLACEHOLDER}
-    alt={alt}
-    className={className}
-    loading={loading}
-    onError={event => {
-      const img = event.currentTarget;
-      if (img.dataset.fallbackApplied === '1') return;
-      img.dataset.fallbackApplied = '1';
-      img.src = VIDEO_PLACEHOLDER;
-    }}
-  />;
-}
-function SectionTitle({ icon, title, sub, more }: { icon?: ReactNode; title: string; sub?: string; more?: string }) {
-  return <div className="section-title"><div><h2>{icon}{title}</h2>{sub && <p>{sub}</p>}</div>{more && <Link to={more}>Смотреть всё →</Link>}</div>;
-}
-
-function VideoCard({ v, rank }: { v: VideoT; rank?: number }) {
-  return <Link to={`/video/${v.id}`} className="video-card">
-    <div className="thumb-wrap">{rank && <span className={`rank r${rank}`}>{rank}</span>}<SafeThumb src={v.thumbnail_url} alt={`Обложка: ${v.title}`} /><span className="duration">{v.category}</span><span className="play-hover"><Play /></span></div>
-    <div className="video-meta"><img className="avatar" src={v.creator_avatar || `https://api.dicebear.com/9.x/thumbs/svg?seed=${v.username}`} /><div><h3>{v.title}</h3><p>{v.creator_name}</p><div className="metrics"><span><Eye />{fmt(v.views)}</span><span><MessageCircle />{fmt(v.comments_count)}</span><span>{date(v.published_at)}</span></div>{v.tags && v.tags.length > 0 && <div className="mini-tags">{v.tags.slice(0, 3).map(tag => <span key={tag.name}>#{tag.name}</span>)}</div>}{v.why_recommended && <small className="why">{v.why_recommended}</small>}</div></div>
-  </Link>;
-}
-function VideoGrid({ videos, ranked = false }: { videos: VideoT[]; ranked?: boolean }) { return <div className="video-grid">{videos.map((v, i) => <VideoCard key={v.id} v={v} rank={ranked ? i + 1 : undefined} />)}</div>; }
 
 
 function notificationHref(item: any) {
@@ -478,161 +379,6 @@ function TopPage() {
   return <div className="page"><SectionTitle icon={<Sparkles />} title="Топ видео" sub="Рейтинг учитывает просмотры и скорость набора аудитории" /><div className="segmented"><button onClick={() => setWindow('24h')} className={window === '24h' ? 'on' : ''}>24 часа</button><button onClick={() => setWindow('7d')} className={window === '7d' ? 'on' : ''}>7 дней</button><button onClick={() => setWindow('all')} className={window === 'all' ? 'on' : ''}>Всё время</button></div><VideoGrid videos={videos} ranked /></div>;
 }
 
-type PlayerLevel = { index: number; height: number; bitrate: number };
-function VideoPlayer({
-  url,
-  videoId,
-  variants = [],
-  poster,
-  onViewCounted
-}: {
-  url: string;
-  videoId?: string;
-  variants?: Array<{ height: number; bitrate: number }>;
-  poster?: string;
-  onViewCounted?: (publicViews: number) => void;
-}) {
-  const ref = useRef<HTMLVideoElement>(null);
-  const hlsRef = useRef<Hls | null>(null);
-  const session = useRef(crypto.randomUUID());
-  const watchedSeconds = useRef(0);
-  const lastMediaTime = useRef<number | null>(null);
-  const lastSentWatch = useRef(0);
-  const countedLocally = useRef(false);
-  const [levels, setLevels] = useState<PlayerLevel[]>([]);
-  const [quality, setQuality] = useState(-1);
-
-  useEffect(() => {
-    session.current = crypto.randomUUID();
-    watchedSeconds.current = 0;
-    lastMediaTime.current = null;
-    lastSentWatch.current = 0;
-    countedLocally.current = false;
-
-    const el = ref.current;
-    if (!el) return;
-    let hls: Hls | undefined;
-    setLevels([]);
-    setQuality(-1);
-
-    if (url.includes('.m3u8') && Hls.isSupported()) {
-      hls = new Hls({ enableWorker: true, startLevel: -1 });
-      hlsRef.current = hls;
-      hls.loadSource(url);
-      hls.attachMedia(el);
-      hls.on(Hls.Events.MANIFEST_PARSED, () => {
-        const seen = new Set<number>();
-        const parsed = hls!.levels
-          .map((level, index) => ({ index, height: level.height || 0, bitrate: level.bitrate || 0 }))
-          .filter(level => {
-            if (level.height <= 0 || seen.has(level.height)) return false;
-            seen.add(level.height);
-            return true;
-          })
-          .sort((a, b) => b.height - a.height);
-        setLevels(parsed);
-      });
-    } else {
-      el.src = url;
-      hlsRef.current = null;
-    }
-
-    return () => {
-      hlsRef.current = null;
-      hls?.destroy();
-    };
-  }, [url, videoId]);
-
-  const selectQuality = (value: number) => {
-    setQuality(value);
-    if (hlsRef.current) hlsRef.current.currentLevel = value;
-  };
-
-  const sendWatchProgress = async (force = false) => {
-    const el = ref.current;
-    if (!el || !videoId) return;
-
-    const watched = Math.max(0, Math.floor(watchedSeconds.current));
-    if (watched <= 0) return;
-    if (!force && watched - lastSentWatch.current < 5 && !(watched >= 10 && lastSentWatch.current < 10)) return;
-
-    lastSentWatch.current = watched;
-
-    try {
-      const result: any = await api(`/api/videos/${videoId}/view`, {
-        method: 'POST',
-        body: JSON.stringify({
-          sessionId: session.current,
-          watchSeconds: watched,
-          currentTime: Math.max(0, el.currentTime || 0),
-          completion: el.duration ? Math.min(1, watchedSeconds.current / el.duration) : 0
-        })
-      });
-
-      if (result.countedView && !countedLocally.current) {
-        countedLocally.current = true;
-        onViewCounted?.(Number(result.publicViews || 0));
-      }
-    } catch {
-      // Playback should never stop because analytics failed.
-    }
-  };
-
-  const progress = () => {
-    const el = ref.current;
-    if (!el) return;
-
-    const current = Math.max(0, el.currentTime || 0);
-
-    if (el.paused || el.seeking || el.readyState < 2) {
-      lastMediaTime.current = current;
-      return;
-    }
-
-    if (lastMediaTime.current != null) {
-      const mediaDelta = current - lastMediaTime.current;
-      const rate = Math.max(0.25, el.playbackRate || 1);
-      const activeWatchDelta = mediaDelta / rate;
-
-      // Large jumps are seeks/stalls, not genuine watch time.
-      if (activeWatchDelta > 0 && activeWatchDelta <= 5) {
-        watchedSeconds.current += activeWatchDelta;
-      }
-    }
-
-    lastMediaTime.current = current;
-
-    const watched = Math.floor(watchedSeconds.current);
-    if (watched - lastSentWatch.current >= 5 || (watched >= 10 && lastSentWatch.current < 10)) {
-      void sendWatchProgress();
-    }
-  };
-
-  const sourceLabel = variants.length ? `${Math.max(...variants.map(v => Number(v.height) || 0))}p max` : 'Source';
-
-  return <div className="player-shell">
-    <video
-      ref={ref}
-      className="player"
-      poster={poster || VIDEO_PLACEHOLDER}
-      controls
-      playsInline
-      onPlay={() => { lastMediaTime.current = ref.current?.currentTime ?? null; }}
-      onPause={() => { void sendWatchProgress(true); }}
-      onSeeking={() => { lastMediaTime.current = null; }}
-      onSeeked={() => { lastMediaTime.current = ref.current?.currentTime ?? null; }}
-      onEnded={() => { void sendWatchProgress(true); }}
-      onTimeUpdate={progress}
-    />
-    <div className="quality-menu" title="Качество видео">
-      <span>HD</span>
-      {levels.length > 0 ? <select value={quality} onChange={e => selectQuality(Number(e.target.value))}>
-        <option value={-1}>Auto</option>
-        {levels.map(level => <option key={level.index} value={level.index}>{level.height}p</option>)}
-      </select> : <span className="quality-source">{sourceLabel}</span>}
-    </div>
-  </div>;
-}
 
 function playlistVisibilityLabel(value: string) {
   if (value === 'public') return 'Публичный';
