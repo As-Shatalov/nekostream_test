@@ -33,3 +33,5 @@ export function VideoCard({ v, rank }: { v: VideoT; rank?: number }) {
 }
 export function VideoGrid({ videos, ranked = false }: { videos: VideoT[]; ranked?: boolean }) { return <div className="video-grid">{videos.map((v, i) => <VideoCard key={v.id} v={v} rank={ranked ? i + 1 : undefined} />)}</div>; }
 
+
+export function Stat({ n, label }: { n: any; label: string }) { return <div className="stat"><strong>{typeof n === 'number' ? fmt(n) : n}</strong><span>{label}</span></div>; }
