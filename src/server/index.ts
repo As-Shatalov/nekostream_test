@@ -3,7 +3,6 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import multer from 'multer';
-import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { getLocalStorage, storageKeyFromUrl, type PublicStorageArea } from './storage.ts';
