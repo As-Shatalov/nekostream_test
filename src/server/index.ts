@@ -5,9 +5,9 @@ import { rateLimit } from 'express-rate-limit';
 import multer from 'multer';
 import bcrypt from 'bcryptjs';
 import { z } from 'zod';
-import { existsSync, mkdirSync, readFileSync, rmSync, statSync } from 'node:fs';
-import { rename, writeFile } from 'node:fs/promises';
-import { basename, extname, resolve } from 'node:path';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
+import { getLocalStorage, storageKeyFromUrl, type PublicStorageArea } from './storage.ts';
+import { extname, resolve } from 'node:path';
 import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { db, getVideoTags, notify, now, publicUser, setVideoTags, slugify, uid } from './db.ts';
@@ -34,16 +34,23 @@ const playbackConfig = readPlaybackConfig(discoveryConfig, process.env.REGION_PL
 const serviceConfig = readServiceConfig(discoveryConfig.region, process.env.REGION_SERVICE_ENFORCEMENT);
 const app = express();
 const port = Number(process.env.PORT || 4000);
-const uploadsDir = resolve('./data/uploads');
-const mediaDir = resolve('./data/transcoded');
-const bugMediaDir = resolve('./data/bug-reports');
-const profileMediaDir = resolve('./data/profile-media');
-const uploadSessionsDir = resolve('./data/upload-sessions');
-mkdirSync(uploadsDir, { recursive: true });
-mkdirSync(mediaDir, { recursive: true });
-mkdirSync(bugMediaDir, { recursive: true });
-mkdirSync(profileMediaDir, { recursive: true });
-mkdirSync(uploadSessionsDir, { recursive: true });
+const storage = getLocalStorage();
+const uploadsDir = storage.directory('uploads');
+const mediaDir = storage.directory('transcoded');
+const bugMediaDir = storage.directory('bug-reports');
+const profileMediaDir = storage.directory('profile-media');
+
+// Keep filesystem validation separate from the existing authorization guards.
+// Do not authorize a URL alias and then let Express decode a different path.
+function storagePathGuard(area: PublicStorageArea) {
+  return (req:Request,res:Response,next:NextFunction) => {
+    try {
+      if(!req.path.startsWith('/')) return res.status(404).end();
+      storage.localPath(area,...req.path.slice(1).split('/'));
+      next();
+    } catch { return res.status(404).end(); }
+  };
+}
 
 const APP_VERSION = (() => {
   try {
@@ -165,10 +172,10 @@ app.use([...REGIONAL_SERVICE_MOUNTS], createRegionalServiceGuard(db, serviceConf
 app.use(express.json({ limit: '1mb' }));
 app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
-app.use('/uploads', createVideoMediaGuard(db, playbackConfig, 'uploads', optionalUser),
+app.use('/uploads', createVideoMediaGuard(db, playbackConfig, 'uploads', optionalUser), storagePathGuard('uploads'),
   express.static(uploadsDir, { cacheControl: false, index: false, redirect: false, fallthrough: false, dotfiles: 'deny' }));
 
-app.use('/media', createVideoMediaGuard(db, playbackConfig, 'media', optionalUser),
+app.use('/media', createVideoMediaGuard(db, playbackConfig, 'media', optionalUser), storagePathGuard('transcoded'),
   express.static(mediaDir, { cacheControl: false, index: false, redirect: false, fallthrough: false, dotfiles: 'deny' }));
 
 app.use('/bug-media', async (req, res, next) => {
@@ -180,11 +187,11 @@ app.use('/bug-media', async (req, res, next) => {
     if (!user || (user.id !== bug.reporter_id && user.role !== 'admin')) return res.status(404).end();
     next();
   } catch (error) { next(error); }
-}, express.static(bugMediaDir, { maxAge: '15m', fallthrough: false, dotfiles: 'deny' }));
+}, storagePathGuard('bug-reports'), express.static(bugMediaDir, { maxAge: '15m', index:false, redirect:false, fallthrough: false, dotfiles: 'deny' }));
 
 // Profile avatars and banners are public media by design, but uploads are still
 // validated and only writable by the authenticated profile owner.
-app.use('/profile-media', express.static(profileMediaDir, { maxAge: '1d', fallthrough: false, dotfiles: 'deny' }));
+app.use('/profile-media', storagePathGuard('profile-media'), express.static(profileMediaDir, { maxAge: '1d', index:false, redirect:false, fallthrough: false, dotfiles: 'deny' }));
 
 const authLimit = rateLimit({ windowMs: 60_000, limit: 12, standardHeaders: 'draft-8', legacyHeaders: false });
 const phoneSmsLimit = rateLimit({ windowMs: 60 * 60_000, limit: 15, standardHeaders: 'draft-8', legacyHeaders: false });
@@ -913,22 +920,21 @@ app.post('/api/me/profile-media/:kind', uploadLimit, requireAuth, profileMediaUp
     if (!looksLikeImageBuffer(req.file.buffer)) return res.status(400).json({ error: 'Файл не похож на JPEG, PNG или WebP' });
 
     const ext = req.file.mimetype === 'image/png' ? '.png' : req.file.mimetype === 'image/jpeg' ? '.jpg' : '.webp';
-    const userDir = resolve(profileMediaDir, user.id);
-    mkdirSync(userDir, { recursive: true });
     const fileName = `${kind}-${Date.now()}-${uid()}${ext}`;
-    const output = resolve(userDir, fileName);
-    await writeFile(output, req.file.buffer);
-
-    res.status(201).json({ url: `/profile-media/${user.id}/${fileName}` });
+    await storage.write('profile-media',[user.id,fileName],req.file.buffer,true);
+    res.status(201).json({ url: storage.publicUrl('profile-media',user.id,fileName) });
   } catch (error) { fail(res, error); }
 });
 
 function removeOldProfileMedia(url: string, userId: string) {
   const prefix = `/profile-media/${userId}/`;
   if (!url?.startsWith(prefix)) return;
-  const name = basename(url);
-  const path = resolve(profileMediaDir, userId, name);
-  if (existsSync(path)) rmSync(path, { force: true });
+  try {
+    const key=storageKeyFromUrl('profile-media',url);
+    if(key.length!==2 || key[0]!==userId) return;
+    const path=storage.localPath('profile-media',...key);
+    if(existsSync(path)) rmSync(path,{force:true});
+  } catch { /* Invalid legacy URL: do not delete another file. */ }
 }
 
 app.patch('/api/me/profile', writeLimit, requireAuth, (req, res) => {
@@ -1168,7 +1174,7 @@ function uploadSessionRow(id: string, userId: string) {
   if (!row) return null;
 
   if (['uploading', 'assembling'].includes(row.status)) {
-    const tempPath = resolve(uploadSessionsDir, basename(row.temp_name));
+    const tempPath = storage.localPath('upload-sessions',row.temp_name);
     const actualSize = existsSync(tempPath) ? statSync(tempPath).size : 0;
     if (actualSize !== Number(row.received_bytes || 0)) {
       db.prepare('UPDATE upload_sessions SET received_bytes=?,updated_at=? WHERE id=?').run(actualSize, now(), row.id);
@@ -1218,7 +1224,7 @@ async function cleanupStaleUploadSessions() {
       if (row.status !== 'completed') {
         for (const name of [row.temp_name, row.thumbnail_temp_name]) {
           if (!name) continue;
-          const path = resolve(uploadSessionsDir, basename(name));
+          const path = storage.localPath('upload-sessions',name);
           if (existsSync(path)) rmSync(path, { force: true });
         }
       }
@@ -1257,7 +1263,7 @@ app.post('/api/studio/upload-sessions', uploadLimit, writeLimit, requireAuth, (r
     const id = uid();
     const tempName = `${id}.part`;
     const stamp = now();
-    writeFile(resolve(uploadSessionsDir, tempName), Buffer.alloc(0), { flag: 'wx' })
+    storage.write('upload-sessions',[tempName],Buffer.alloc(0),true)
       .then(() => {
         db.prepare(`INSERT INTO upload_sessions (
           id,user_id,file_name,file_size,mime_type,temp_name,thumbnail_temp_name,received_bytes,
@@ -1321,15 +1327,15 @@ app.post('/api/studio/upload-sessions/:id/thumbnail', writeLimit, requireAuth, u
 
       const extension = file.mimetype === 'image/png' ? '.png' : file.mimetype === 'image/webp' ? '.webp' : '.jpg';
       const name = `${row.id}-thumb-${uid()}${extension}`;
-      const path = resolve(uploadSessionsDir, name);
-      await writeFile(path, file.buffer);
+      const path = storage.localPath('upload-sessions',name);
+      await storage.write('upload-sessions',[name],file.buffer,true);
       if (!looksLikeImage(path)) {
         rmSync(path, { force: true });
         return res.status(400).json({ error: 'Обложка не похожа на JPEG, PNG или WebP' });
       }
 
       if (row.thumbnail_temp_name) {
-        const oldPath = resolve(uploadSessionsDir, basename(row.thumbnail_temp_name));
+        const oldPath = storage.localPath('upload-sessions',row.thumbnail_temp_name);
         if (existsSync(oldPath)) rmSync(oldPath, { force: true });
       }
       db.prepare('UPDATE upload_sessions SET thumbnail_temp_name=?,updated_at=? WHERE id=?').run(name, now(), row.id);
@@ -1357,7 +1363,7 @@ app.put(
         // cannot be validated against a stale row.
         loadSession: () => db.prepare('SELECT * FROM upload_sessions WHERE id=? AND user_id=?')
           .get(sessionId, user.id) as any,
-        filePath: row => resolve(uploadSessionsDir, basename(row.temp_name)),
+        filePath: row => storage.localPath('upload-sessions',row.temp_name),
         saveProgress: bytes => {
           db.prepare(`UPDATE upload_sessions SET received_bytes=?,updated_at=? WHERE id=? AND user_id=? AND status='uploading'`)
             .run(bytes, now(), sessionId, user.id);
@@ -1391,7 +1397,7 @@ app.delete('/api/studio/upload-sessions/:id', writeLimit, requireAuth, uploadSes
       if (row.status === 'completed') return res.status(409).json({ error: 'Завершённую загрузку отменить нельзя' });
       for (const name of [row.temp_name, row.thumbnail_temp_name]) {
         if (!name) continue;
-        const path = resolve(uploadSessionsDir, basename(name));
+        const path = storage.localPath('upload-sessions',name);
         if (existsSync(path)) rmSync(path, { force: true });
       }
       db.prepare(`UPDATE upload_sessions SET status='cancelled',updated_at=? WHERE id=?`).run(now(), row.id);
@@ -1408,7 +1414,7 @@ app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, re
   if (row.status === 'completed' && row.video_id) return res.json({ id: row.video_id, status: 'processing', resumed: true });
   if (row.status !== 'uploading') return res.status(409).json({ error: `Загрузка находится в состоянии ${row.status}` });
 
-  const tempPath = resolve(uploadSessionsDir, basename(row.temp_name));
+  const tempPath = storage.localPath('upload-sessions',row.temp_name);
   const actualSize = existsSync(tempPath) ? statSync(tempPath).size : 0;
   if (actualSize !== Number(row.file_size)) {
     db.prepare('UPDATE upload_sessions SET received_bytes=?,updated_at=? WHERE id=?').run(actualSize, now(), row.id);
@@ -1418,28 +1424,28 @@ app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, re
 
   const extension = safeVideoExtensionFromMetadata(row.file_name, row.mime_type);
   const finalVideoName = `${Date.now()}-${uid()}${extension}`;
-  const finalVideoPath = resolve(uploadsDir, finalVideoName);
+  const finalVideoPath = storage.localPath('uploads',finalVideoName);
   let finalThumbName = '';
   let finalThumbPath = '';
-  const thumbnailTempPath = row.thumbnail_temp_name ? resolve(uploadSessionsDir, basename(row.thumbnail_temp_name)) : '';
+  const thumbnailTempPath = row.thumbnail_temp_name ? storage.localPath('upload-sessions',row.thumbnail_temp_name) : '';
 
   try {
     db.prepare(`UPDATE upload_sessions SET status='assembling',updated_at=? WHERE id=?`).run(now(), row.id);
-    await rename(tempPath, finalVideoPath);
+    await storage.move('upload-sessions',[row.temp_name],'uploads',[finalVideoName]);
 
     if (thumbnailTempPath && existsSync(thumbnailTempPath)) {
       if (!looksLikeImage(thumbnailTempPath)) throw new Error('Обложка повреждена или имеет неподдерживаемый формат');
       const thumbExt = extname(row.thumbnail_temp_name).toLowerCase();
       finalThumbName = `${Date.now()}-${uid()}${['.png', '.webp'].includes(thumbExt) ? thumbExt : '.jpg'}`;
-      finalThumbPath = resolve(uploadsDir, finalThumbName);
-      await rename(thumbnailTempPath, finalThumbPath);
+      finalThumbPath = storage.localPath('uploads',finalThumbName);
+      await storage.move('upload-sessions',[row.thumbnail_temp_name],'uploads',[finalThumbName]);
     }
 
     const user = (req as any).user;
     const id = uid();
     const jobId = uid();
     const stamp = now();
-    const sourceUrl = `/uploads/${finalVideoName}`;
+    const sourceUrl = storage.publicUrl('uploads',finalVideoName);
     let tags: string[] = [];
     try { tags = parseTags(JSON.parse(row.tags || '[]'), true); } catch { tags = parseTags(undefined, true); }
 
@@ -1452,7 +1458,7 @@ app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, re
         original_video_url,hls_master_url,processing_progress,processing_stage,updated_at,thumbnail_source
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         id, user.id, cleanText(row.title, 140), cleanText(row.description), sourceUrl,
-        finalThumbName ? `/uploads/${finalThumbName}` : '/video-placeholder.svg',
+        finalThumbName ? storage.publicUrl('uploads',finalThumbName) : '/video-placeholder.svg',
         row.category, row.visibility, 'processing', stamp, stamp,
         sourceUrl, '', 0, 'queued', stamp, finalThumbName ? 'upload' : 'auto'
       );
@@ -1474,8 +1480,8 @@ app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, re
     res.status(201).json({ id, jobId, status: 'processing', source: 'chunked', bytes: actualSize });
   } catch (error) {
     try {
-      if (existsSync(finalVideoPath) && !existsSync(tempPath)) await rename(finalVideoPath, tempPath);
-      if (finalThumbPath && existsSync(finalThumbPath) && thumbnailTempPath && !existsSync(thumbnailTempPath)) await rename(finalThumbPath, thumbnailTempPath);
+      if (existsSync(finalVideoPath) && !existsSync(tempPath)) await storage.move('uploads',[finalVideoName],'upload-sessions',[row.temp_name]);
+      if (finalThumbPath && existsSync(finalThumbPath) && thumbnailTempPath && !existsSync(thumbnailTempPath)) await storage.move('uploads',[finalThumbName],'upload-sessions',[row.thumbnail_temp_name]);
     } catch {}
     db.prepare(`UPDATE upload_sessions SET status='uploading',error=?,updated_at=? WHERE id=?`).run(cleanText(error instanceof Error ? error.message : 'Ошибка завершения загрузки', 1000), now(), row.id);
     fail(res, error);
@@ -1509,7 +1515,7 @@ app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota,
       const parsed = new URL(remoteUrl);
       if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('URL видео должен использовать http(s)');
     }
-    const sourceUrl = videoFile ? `/uploads/${videoFile.filename}` : remoteUrl;
+    const sourceUrl = videoFile ? storage.publicUrl('uploads',videoFile.filename) : remoteUrl;
     if (!sourceUrl) throw new Error('Добавь видеофайл или URL');
 
     const id = uid(); const t = now();
@@ -1524,7 +1530,7 @@ app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota,
         original_video_url,hls_master_url,processing_progress,processing_stage,updated_at,thumbnail_source
       ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
         id, user.id, cleanText(data.title, 140), cleanText(data.description), sourceUrl,
-        thumb ? `/uploads/${thumb.filename}` : '/video-placeholder.svg',
+        thumb ? storage.publicUrl('uploads',thumb.filename) : '/video-placeholder.svg',
         category, data.visibility, local ? 'processing' : 'published', t, t,
         sourceUrl, '', local ? 0 : 100, local ? 'queued' : 'source-only', t, thumb ? 'upload' : 'auto'
       );
@@ -1653,7 +1659,7 @@ app.post('/api/studio/videos/:id/reprocess', uploadLimit, writeLimit, requireAut
     if (!video) return res.status(404).json({ error: 'Видео не найдено' });
     const source = String(video.original_video_url || video.video_url || '');
     if (!source.startsWith('/uploads/')) return res.status(400).json({ error: 'Повторная обработка доступна только для локально загруженного исходника' });
-    const sourcePath = resolve(uploadsDir, basename(source));
+    const sourcePath = storage.localPathFromUrl('uploads',source);
     if (!existsSync(sourcePath)) return res.status(409).json({ error: 'Исходный файл больше не найден в uploads' });
 
     const existing = db.prepare('SELECT * FROM processing_jobs WHERE video_id=?').get(video.id) as any;
@@ -1694,7 +1700,7 @@ app.get('/api/studio/videos/:id/status', requireAuth, (req, res) => {
   const local = source.startsWith('/uploads/');
   let stored: null | boolean = null; let fileBytes: null | number = null;
   if (local) {
-    const filePath = resolve(uploadsDir, basename(source));
+    const filePath = storage.localPathFromUrl('uploads',source);
     stored = existsSync(filePath);
     if (stored) fileBytes = statSync(filePath).size;
   }
@@ -1832,7 +1838,7 @@ app.post('/api/bug-reports', bugReportLimit, requireAuth, bugScreenshotUpload.si
       parsedClientContext ?? { userAgent: data.userAgent },
       req.get('user-agent') || ''
     );
-    const screenshotUrl = screenshot ? `/bug-media/${screenshot.filename}` : '';
+    const screenshotUrl = screenshot ? storage.publicUrl('bug-reports',screenshot.filename) : '';
     let transactionOpen = false;
     try {
       db.exec('BEGIN IMMEDIATE');
