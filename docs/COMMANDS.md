@@ -29,6 +29,7 @@ JWT_SECRET и PHONE_HASH_SECRET должны различаться; ключ т
 | Команда | Назначение |
 |---|---|
 | `npm test` | Все тесты; автоматическое обнаружение tests/**/*.test.ts |
+| `npm run test:http` | Конфигурация HTTP, Origin, общие лимиты и порядок middleware |
 | `npm run test:app` | Проверка собранного API на временной SQLite без FFmpeg |
 | `npm run test:routes` | HTTP-регрессии вынесенных маршрутов |
 | `npm run test:regions` | Региональные политики, маршрутизация, защита медиа, режимы, реестр |
