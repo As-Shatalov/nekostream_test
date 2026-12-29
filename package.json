@@ -11,7 +11,7 @@
     "dev:api": "tsx watch src/server/index.ts",
     "dev:web": "vite --host 0.0.0.0 --port 5173 --strictPort",
     "build": "tsc --noEmit && vite build",
-    "test": "tsx --test tests/security-jwt.test.ts tests/playlist-access.test.ts tests/file-signatures.test.ts tests/upload-chunks.test.ts tests/regions.test.ts tests/phone-identity.test.ts tests/region-router.test.ts tests/video-playback-access.test.ts tests/region-service.test.ts",
+    "test": "tsx --test tests/security-jwt.test.ts tests/playlist-access.test.ts tests/file-signatures.test.ts tests/upload-chunks.test.ts tests/regions.test.ts tests/phone-identity.test.ts tests/region-router.test.ts tests/video-playback-access.test.ts tests/region-service.test.ts tests/offline-backup.test.ts",
     "test:regions": "tsx --test tests/regions.test.ts tests/phone-identity.test.ts tests/region-router.test.ts tests/video-playback-access.test.ts tests/region-service.test.ts",
     "test:phone": "tsx --test tests/phone-identity.test.ts",
     "test:uploads": "tsx --test tests/file-signatures.test.ts tests/upload-chunks.test.ts",
@@ -19,7 +19,11 @@
     "test:files": "tsx --test tests/file-signatures.test.ts",
     "start": "tsx src/server/index.ts",
     "make-admin": "tsx scripts/make-admin.ts",
-    "ffmpeg:doctor": "tsx scripts/ffmpeg-doctor.ts"
+    "ffmpeg:doctor": "tsx scripts/ffmpeg-doctor.ts",
+    "backup:create": "tsx scripts/backup.ts create",
+    "backup:verify": "tsx scripts/backup.ts verify",
+    "backup:restore": "tsx scripts/backup.ts restore",
+    "test:backup": "tsx --test tests/offline-backup.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
