@@ -1,7 +1,10 @@
 import 'dotenv/config';
 import type { NextFunction, Request, Response } from 'express';
 import { jwtVerify, SignJWT } from 'jose';
-import { db, publicUser } from './db.ts';
+import { accounts, now, uid, publicUser } from './db.ts';
+import { createAccountService } from './modules/auth/service.ts';
+
+export const accountService = createAccountService({accounts,now,uid});
 import { resolveJwtSecret } from './jwt-secret.ts';
 
 const { key: secret, ephemeral } = resolveJwtSecret();
@@ -17,14 +20,14 @@ export async function signUser(userId: string) {
     .sign(secret);
 }
 
-export async function optionalUser(req: Request) {
+// Keep the legacy middleware return contract while other route modules migrate.
+export async function optionalUser(req: Request): Promise<ReturnType<typeof publicUser>> {
   const token = req.cookies?.nekostream_token;
   if (!token) return null;
   try {
     const { payload } = await jwtVerify(token, secret, { algorithms: ['HS256'] });
     if (!payload.sub || payload.typ !== 'session') return null;
-    const row = db.prepare('SELECT * FROM users WHERE id = ?').get(String(payload.sub));
-    return publicUser(row);
+    return await accountService.sessionAccount(String(payload.sub));
   } catch {
     return null;
   }
