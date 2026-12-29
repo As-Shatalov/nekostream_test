@@ -33,7 +33,8 @@
     "test:s3": "tsx --test tests/s3-media-transfer.test.ts",
     "test:routes": "tsx --test tests/modular-routes.test.ts",
     "test:app": "tsx --test tests/composed-app.test.ts",
-    "test:http": "tsx --test tests/http-configuration.test.ts"
+    "test:http": "tsx --test tests/http-configuration.test.ts",
+    "test:db": "tsx --test tests/database-foundation.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
