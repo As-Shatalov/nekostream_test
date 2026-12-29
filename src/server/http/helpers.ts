@@ -29,6 +29,4 @@ export function fail(res: Response, error: unknown, code = 400) {
   return res.status(code).json({ error: message });
 }
 
-export function cleanText(value: string, max = 10_000) {
-  return value.normalize('NFKC').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, max);
-}
+export { cleanText } from '../text.ts';
