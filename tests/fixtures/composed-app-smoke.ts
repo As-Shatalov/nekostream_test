@@ -45,7 +45,10 @@ try {
   assert.equal(stale.status,409);
   assert.equal((await call(path)).data.receivedBytes,4);
   assert.equal((await call(path,'DELETE')).status,200);
-  assert.equal((await call(path)).status,404);
+  const cancelled=await call(path);
+  assert.equal(cancelled.status,200);
+  assert.equal(cancelled.data.status,'cancelled');
+  assert.equal((await call(path+'/chunk','PUT',bytes,{'Content-Type':'application/octet-stream','X-Upload-Offset':'4'})).status,409);
   assert.equal((await call('/api/me/bug-reports')).status,200);
   db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user.id);
   assert.equal((await call('/api/admin/dashboard')).status,200);
