@@ -31,7 +31,8 @@
     "storage:s3:copy": "tsx scripts/s3-media.ts copy",
     "storage:s3:verify": "tsx scripts/s3-media.ts verify",
     "test:s3": "tsx --test tests/s3-media-transfer.test.ts",
-    "test:routes": "tsx --test tests/modular-routes.test.ts"
+    "test:routes": "tsx --test tests/modular-routes.test.ts",
+    "test:app": "tsx --test tests/composed-app.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
