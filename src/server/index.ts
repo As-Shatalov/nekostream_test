@@ -1,7 +1,8 @@
+import { readServerPort } from './config.ts';
 import { createApp } from './app.ts';
 import { startTranscodeWorkers } from './transcoder.ts';
 
-const port = Number(process.env.PORT || 4000);
+const port = readServerPort();
 const {app,startUploadCleanup}=createApp();
 const stopUploadCleanup=startUploadCleanup();
 
