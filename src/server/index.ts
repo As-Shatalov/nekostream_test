@@ -3,28 +3,37 @@ import cookieParser from 'cookie-parser';
 import helmet from 'helmet';
 import { rateLimit } from 'express-rate-limit';
 import multer from 'multer';
-import bcrypt from 'bcryptjs';
 import { z } from 'zod';
 import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 import { getLocalStorage, storageKeyFromUrl, type PublicStorageArea } from './storage.ts';
 import { extname, resolve } from 'node:path';
-import { createHash } from 'node:crypto';
 import { isIP } from 'node:net';
 import { db, getVideoTags, notify, now, publicUser, setVideoTags, slugify, uid } from './db.ts';
 import { optionalUser, requireAuth, requireRole, setAuthCookie, signUser } from './auth.ts';
 import { createVideoThumbnailCandidate, getTranscoderRuntimeInfo, requestTranscodeCancel, startTranscodeWorkers } from './transcoder.ts';
-import { canViewPlaylistVideo, playlistSummaryColumns, playlistVideoRowsQuery } from './playlist-access.ts';
 import { looksLikeImage, looksLikeImageBuffer, looksLikeVideo } from './file-signatures.ts';
 import { withUploadSessionLock } from './upload-session-lock.ts';
 import { ChunkUploadError, storeUploadChunk } from './upload-chunks.ts';
-import { isRegionCode, scoreRecommendation } from './region-policy.ts';
-import { NODE_ROLES, NODE_STATES, validNodeId, listRegionalNodes, createRegionalNode, updateRegionalNode, getRegionalNode } from './region-node-registry.ts';
-import { readDiscoveryConfig, resolveInstanceRegionContext, discoveryVideoPredicate, evaluateRegionalAccess } from './region-router.ts';
-import { listRegionPolicies, listVideoRegionRules, recommendationSettingsForRegion, updateRegionPolicy, updateVideoRegionRule } from './region-store.ts';
-import { readPlaybackConfig, canPlayVideo, createVideoMediaGuard } from './video-playback-access.ts';
+import { validNodeId } from './region-node-registry.ts';
+import { readDiscoveryConfig, discoveryVideoPredicate } from './region-router.ts';
+import { readPlaybackConfig, createVideoMediaGuard } from './video-playback-access.ts';
 import { readServiceConfig, regionalServiceStatus, createRegionalServiceGuard, REGIONAL_SERVICE_MOUNTS } from './region-service.ts';
-import { createPhoneRegionService, PhoneIdentityError } from './phone-identity.ts';
-import { createTwilioPhoneProvider, PhoneProviderError } from './phone-provider.ts';
+import { createPhoneRegionService } from './phone-identity.ts';
+import { createTwilioPhoneProvider } from './phone-provider.ts';
+
+import { routeParam, fail, cleanText } from './http/helpers.ts';
+import { videoSelect } from './http/video-query.ts';
+import { VIEW_COUNT_AFTER_SECONDS, VIEW_DEDUPE_MINUTES, thresholdForVideo } from './modules/views/metrics.ts';
+import { registerAuthRoutes } from './modules/auth/routes.ts';
+import { registerIdentityRoutes } from './modules/identity/routes.ts';
+import { registerVideosRoutes } from './modules/videos/routes.ts';
+import { registerViewsRoutes } from './modules/views/routes.ts';
+import { registerSocialRoutes } from './modules/social/routes.ts';
+import { registerCommentsRoutes } from './modules/comments/routes.ts';
+import { registerPlaylistsRoutes } from './modules/playlists/routes.ts';
+import { registerStreamsRoutes } from './modules/streams/routes.ts';
+import { registerRegionalAdminRoutes } from './modules/regional-admin/routes.ts';
+import { registerSquadsRoutes } from './modules/squads/routes.ts';
 
 const discoveryConfig = readDiscoveryConfig({REGION_DISCOVERY_FILTER: process.env.REGION_DISCOVERY_FILTER, REGION_INSTANCE_CODE: process.env.REGION_INSTANCE_CODE});
 const discoveryPredicate = discoveryVideoPredicate(discoveryConfig);
@@ -60,49 +69,11 @@ const APP_VERSION = (() => {
   }
 })();
 
-const VIEW_COUNT_AFTER_SECONDS = Math.max(1, Math.min(120, Number(process.env.VIEW_COUNT_AFTER_SECONDS || 10) || 10));
-const VIEW_DEDUPE_MINUTES = Math.max(1, Math.min(24 * 60, Number(process.env.VIEW_DEDUPE_MINUTES || 60) || 60));
-const VIEW_KEY_SECRET = process.env.VIEW_KEY_SECRET || process.env.JWT_SECRET || 'nekostream-dev-view-key';
+
 const MAX_VIDEO_UPLOAD_BYTES = Math.max(64 * 1024 * 1024, Number(process.env.MAX_VIDEO_UPLOAD_BYTES || 1024 * 1024 * 1024) || 1024 * 1024 * 1024);
 const UPLOAD_CHUNK_BYTES = 8 * 1024 * 1024;
 const UPLOAD_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
 
-function buildViewerKey(req: Request, user: any) {
-  const identity = user
-    ? `user:${user.id}`
-    : `anon:${req.ip || req.socket.remoteAddress || 'unknown'}:${req.get('user-agent') || 'unknown'}`;
-
-  return createHash('sha256')
-    .update(`${VIEW_KEY_SECRET}:${identity}`)
-    .digest('hex');
-}
-
-function thresholdForVideo(durationSeconds: number) {
-  if (Number.isFinite(durationSeconds) && durationSeconds > 0 && durationSeconds < VIEW_COUNT_AFTER_SECONDS) {
-    return Math.max(1, durationSeconds / 2);
-  }
-
-  return VIEW_COUNT_AFTER_SECONDS;
-}
-
-/**
- * Express 5 path parameters may be typed as string | string[] because wildcard
- * parameters can contain multiple path segments. NekoStream routes use scalar
- * parameters, so normalize them in one place before passing values to SQLite
- * or other functions that require a plain string.
- */
-function routeParam(req: Request, name: string): string {
-  const value = req.params[name];
-
-  // These routes use scalar parameters such as :id and :username.
-  // Express 5 types also account for wildcard params (string[]), so narrow
-  // explicitly before values reach SQLite or other scalar-only APIs.
-  if (typeof value !== 'string' || value.length === 0) {
-    throw new Error(`Invalid route parameter: ${name}`);
-  }
-
-  return value;
-}
 
 const allowedOrigins = new Set(
   (
@@ -198,14 +169,7 @@ const phoneSmsLimit = rateLimit({ windowMs: 60 * 60_000, limit: 15, standardHead
 const phoneRegionService = createPhoneRegionService({
   db, provider: createTwilioPhoneProvider(), fingerprintSecret: process.env.PHONE_HASH_SECRET
 });
-function phoneIdentityFailure(res: Response, error: unknown) {
-  if (error instanceof PhoneIdentityError || error instanceof PhoneProviderError) {
-    return res.status(error.status).json({ error: error.message });
-  }
-  // Never log the user's phone, verification code or upstream credentials.
-  console.error('[identity] Unexpected phone verification error');
-  return res.status(500).json({ error: 'Ошибка сервиса подтверждения. Попробуй позже' });
-}
+
 const writeLimit = rateLimit({ windowMs: 60_000, limit: 45, standardHeaders: 'draft-8', legacyHeaders: false });
 const uploadLimit = rateLimit({ windowMs: 60 * 60_000, limit: 20, standardHeaders: 'draft-8', legacyHeaders: false });
 const uploadChunkLimit = rateLimit({ windowMs: 15 * 60_000, limit: 600, standardHeaders: 'draft-8', legacyHeaders: false });
@@ -232,19 +196,6 @@ function originGuard(req: Request, res: Response, next: NextFunction) {
 }
 app.use(originGuard);
 
-const videoSelect = `
-SELECT v.*, u.username, u.display_name AS creator_name, u.avatar_url AS creator_avatar,
-       (SELECT COUNT(*) FROM follows f WHERE f.creator_id = u.id) AS followers
-FROM videos v JOIN users u ON u.id = v.creator_id`;
-
-function fail(res: Response, error: unknown, code = 400) {
-  const message = error instanceof z.ZodError
-    ? error.issues[0]?.message
-    : error instanceof Error
-      ? error.message
-      : 'Ошибка запроса';
-  return res.status(code).json({ error: message });
-}
 
 function audit(actorId: string, action: string, targetType: string, targetId: string, metadata: unknown = {}) {
   db.prepare('INSERT INTO audit_logs (id,actor_id,action,target_type,target_id,metadata,created_at) VALUES (?,?,?,?,?,?,?)')
@@ -258,9 +209,6 @@ function hydrateVideos(rows: any[]) {
   return rows.map(hydrateVideo);
 }
 
-function cleanText(value: string, max = 10_000) {
-  return value.normalize('NFKC').replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, '').trim().slice(0, max);
-}
 
 type BugClientContext = {
   deviceType: string;
@@ -392,474 +340,17 @@ app.get('/api/tags/suggest', (req, res) => {
   res.json({ tags });
 });
 
-// AUTH
-app.post('/api/auth/register', authLimit, async (req, res) => {
-  try {
-    const data = z.object({
-      email: z.string().email(),
-      username: z.string().min(3).max(24).regex(/^[a-zA-Z0-9_]+$/, 'Логин: только латиница, цифры и _'),
-      displayName: z.string().min(2).max(40),
-      password: z.string().min(8).max(100)
-    }).parse(req.body);
-    const id = uid();
-    db.prepare('INSERT INTO users (id,email,username,display_name,password_hash,created_at) VALUES (?,?,?,?,?,?)')
-      .run(id, data.email.toLowerCase(), data.username.toLowerCase(), cleanText(data.displayName, 40), await bcrypt.hash(data.password, 12), now());
-    setAuthCookie(res, await signUser(id));
-    res.status(201).json({ user: publicUser(db.prepare('SELECT * FROM users WHERE id=?').get(id)) });
-  } catch (error) {
-    fail(res, error, String(error).includes('UNIQUE') ? 409 : 400);
-  }
-});
+registerAuthRoutes(app, { db, now, uid, publicUser, optionalUser, signUser, setAuthCookie, authLimit });
 
-app.post('/api/auth/login', authLimit, async (req, res) => {
-  try {
-    const data = z.object({ email: z.string().email(), password: z.string().min(1) }).parse(req.body);
-    const row = db.prepare('SELECT * FROM users WHERE email=?').get(data.email.toLowerCase()) as any;
-    if (!row || !(await bcrypt.compare(data.password, row.password_hash))) return res.status(401).json({ error: 'Неверная почта или пароль' });
-    if (row.banned_at) return res.status(403).json({ error: 'Аккаунт заблокирован' });
-    setAuthCookie(res, await signUser(row.id));
-    res.json({ user: publicUser(row) });
-  } catch (error) { fail(res, error); }
-});
+registerIdentityRoutes(app, { db, phoneRegionService, requireAuth, phoneSmsLimit, writeLimit });
 
-app.post('/api/auth/logout', (_req, res) => {
-  res.clearCookie('nekostream_token', { path: '/' });
-  res.json({ ok: true });
-});
-app.get('/api/auth/me', async (req, res) => res.json({ user: await optionalUser(req) }));
+registerVideosRoutes(app, { db, optionalUser, discoveryConfig, discoveryPredicate, playbackConfig, hydrateVideo, hydrateVideos });
 
-// Region identity: phone ownership is verified by an external provider,
-// residency is a separate self-declared field. Neither routes media/storage.
-app.get('/api/me/region', requireAuth, (req, res) => {
-  try {
-    res.json(phoneRegionService.status((req as any).user.id));
-  } catch (error) { phoneIdentityFailure(res, error); }
-});
-app.post('/api/me/region/phone/start', phoneSmsLimit, requireAuth, async (req, res) => {
-  try {
-    const { phoneE164 } = z.object({
-      phoneE164: z.string().regex(/^\+[1-9]\d{6,14}$/)
-    }).strict().parse(req.body);
-    const userId = (req as any).user.id;
-    const result = await withUploadSessionLock('phone-identity:' + userId,
-      () => phoneRegionService.start(userId, phoneE164));
-    res.json(result);
-  } catch (error) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: 'Укажи номер в формате +XXXXXXXX без пробелов' });
-    phoneIdentityFailure(res, error);
-  }
-});
-app.post('/api/me/region/phone/confirm', phoneSmsLimit, requireAuth, async (req, res) => {
-  try {
-    const { phoneE164, code } = z.object({
-      phoneE164: z.string().regex(/^\+[1-9]\d{6,14}$/),
-      code: z.string().regex(/^\d{4,10}$/)
-    }).strict().parse(req.body);
-    const userId = (req as any).user.id;
-    const result = await withUploadSessionLock('phone-identity:' + userId,
-      () => phoneRegionService.confirm(userId, phoneE164, code));
-    res.json(result);
-  } catch (error) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: 'Номер или код имеет неверный формат' });
-    phoneIdentityFailure(res, error);
-  }
-});
-app.delete('/api/me/region/phone', writeLimit, requireAuth, async (req, res) => {
-  try {
-    const { password } = z.object({ password: z.string().min(1).max(200) }).strict().parse(req.body);
-    const userId = (req as any).user.id;
-    const user = db.prepare('SELECT password_hash FROM users WHERE id=?').get(userId) as { password_hash: string } | undefined;
-    if (!user || !(await bcrypt.compare(password, user.password_hash))) {
-      return res.status(403).json({ error: 'Пароль аккаунта не подошёл' });
-    }
-    const result = await withUploadSessionLock('phone-identity:' + userId,
-      () => phoneRegionService.unlinkPhone(userId));
-    res.json(result);
-  } catch (error) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: 'Для удаления телефона нужен пароль аккаунта' });
-    phoneIdentityFailure(res, error);
-  }
-});
-app.patch('/api/me/region/residence', writeLimit, requireAuth, async (req, res) => {
-  try {
-    const { countryIso2 } = z.object({ countryIso2: z.string().regex(/^[A-Z]{2}$/).nullable() })
-      .strict().parse(req.body);
-    const userId = (req as any).user.id;
-    const result = await withUploadSessionLock('phone-identity:' + userId,
-      () => phoneRegionService.declareResidence(userId, countryIso2));
-    res.json(result);
-  } catch (error) {
-    if (error instanceof z.ZodError) return res.status(400).json({ error: 'Укажи ISO-код страны из двух букв или очисти поле' });
-    phoneIdentityFailure(res, error);
-  }
-});
+registerViewsRoutes(app, { db, optionalUser, now, uid, writeLimit });
 
+registerSocialRoutes(app, { db, requireAuth, writeLimit, now, notify });
 
-// DISCOVERY / SEARCH
-app.get('/api/videos', async (req, res) => {
-  const sort = String(req.query.sort || 'recommended');
-  const category = req.query.category ? String(req.query.category) : '';
-  const tag = req.query.tag ? cleanText(String(req.query.tag), 40) : '';
-  const q = req.query.q ? cleanText(String(req.query.q), 100) : '';
-  const user = await optionalUser(req);
-  const params: any[] = [];
-  let where = ` WHERE v.status='published' AND v.visibility='public' AND (${discoveryPredicate}) `;
-  if (category) { where += ' AND v.category = ? '; params.push(category); }
-  if (tag) {
-    where += ` AND EXISTS (SELECT 1 FROM video_tags vt JOIN tags t ON t.id=vt.tag_id WHERE vt.video_id=v.id AND t.name=? COLLATE NOCASE) `;
-    params.push(tag);
-  }
-  if (q) {
-    where += ` AND (
-      v.title LIKE ? OR v.description LIKE ? OR u.display_name LIKE ? OR
-      EXISTS (SELECT 1 FROM video_tags vt JOIN tags t ON t.id=vt.tag_id WHERE vt.video_id=v.id AND t.name LIKE ? COLLATE NOCASE)
-    ) `;
-    params.push(`%${q}%`, `%${q}%`, `%${q}%`, `%${q}%`);
-  }
-  const rows = db.prepare(videoSelect + where + ' ORDER BY v.published_at DESC LIMIT 80').all(...params) as any[];
-  if (sort === 'latest') return res.json({ videos: hydrateVideos(rows) });
-  if (sort === 'top') return res.json({ videos: hydrateVideos([...rows].sort((a, b) => Number(b.views) - Number(a.views))) });
-
-  const affinities = new Set<string>();
-  const followedCreators = new Set<string>();
-  if (user) {
-    const cats = db.prepare(`SELECT v.category,COUNT(*) c FROM history h JOIN videos v ON v.id=h.video_id WHERE h.user_id=? GROUP BY v.category ORDER BY c DESC LIMIT 3`).all(user.id) as any[];
-    cats.forEach(row => affinities.add(row.category));
-    const follows = db.prepare('SELECT creator_id FROM follows WHERE follower_id=?').all(user.id) as any[];
-    follows.forEach(row => followedCreators.add(row.creator_id));
-  }
-  // GLOBAL is the legacy default. A verified regional account can use its
-  // own weights; until then no phone prefix changes anyone's feed.
-  const region = resolveInstanceRegionContext(user, discoveryConfig).recommendationRegion;
-  const weights = recommendationSettingsForRegion(db, region);
-  const videos = rows.map(video => {
-    const score = scoreRecommendation(video, affinities, followedCreators, weights);
-    const why = followedCreators.has(video.creator_id)
-      ? 'Автор из ваших подписок'
-      : affinities.has(video.category)
-        ? `Вы часто смотрите ${video.category}`
-        : Number(video.views) > 5000 ? 'Популярно сейчас' : 'Свежее видео';
-    return { ...hydrateVideo(video), recommendation_score: Number(score.toFixed(3)), why_recommended: why };
-  }).sort((a, b) => b.recommendation_score - a.recommendation_score);
-  res.json({ videos });
-});
-
-app.get('/api/videos/top', (req, res) => {
-  const window = String(req.query.window || '7d');
-  let since = '1970-01-01T00:00:00.000Z';
-  if (window === '24h') since = new Date(Date.now() - 86_400_000).toISOString();
-  if (window === '7d') since = new Date(Date.now() - 7 * 86_400_000).toISOString();
-  const rows = db.prepare(`${videoSelect}
-    WHERE v.status='published' AND v.visibility='public' AND (${discoveryPredicate})
-    ORDER BY (SELECT COUNT(*) FROM video_views vv WHERE vv.video_id=v.id AND vv.created_at>=?)*50 + v.views DESC
-    LIMIT 30`).all(since) as any[];
-  res.json({ videos: hydrateVideos(rows) });
-});
-
-app.get('/api/search', (req, res) => {
-  const raw = cleanText(String(req.query.q || ''), 100);
-  const q = `%${raw}%`;
-  const videos = db.prepare(videoSelect + ` WHERE v.status='published' AND v.visibility='public' AND (${discoveryPredicate}) AND (
-    v.title LIKE ? OR v.description LIKE ? OR EXISTS (
-      SELECT 1 FROM video_tags vt JOIN tags t ON t.id=vt.tag_id WHERE vt.video_id=v.id AND t.name LIKE ? COLLATE NOCASE
-    )) LIMIT 40`).all(q, q, q) as any[];
-  const creators = db.prepare(`SELECT id,username,display_name,avatar_url,bio,(SELECT COUNT(*) FROM follows WHERE creator_id=users.id) followers FROM users WHERE username LIKE ? OR display_name LIKE ? LIMIT 20`).all(q, q);
-  const tags = db.prepare(`SELECT t.name,t.slug,COUNT(vt.video_id) usage_count FROM tags t LEFT JOIN video_tags vt ON vt.tag_id=t.id WHERE t.name LIKE ? COLLATE NOCASE GROUP BY t.id ORDER BY usage_count DESC LIMIT 12`).all(q);
-  res.json({ videos: hydrateVideos(videos), creators, tags });
-});
-
-app.get('/api/videos/:id', async (req, res) => {
-  const video = db.prepare(videoSelect + ' WHERE v.id=?').get(routeParam(req, 'id')) as any;
-  const user = await optionalUser(req);
-  res.set('Cache-Control','private, no-store');
-  if (!canPlayVideo(db, playbackConfig, video, user)) return res.status(404).json({ error: 'Видео не найдено' });
-  let viewer = { liked: false, disliked: false, favorite: false, watchLater: false, following: false };
-  if (user) {
-    const reaction = db.prepare('SELECT reaction FROM video_reactions WHERE user_id=? AND video_id=?').get(user.id, video.id) as any;
-    viewer = {
-      liked: reaction?.reaction === 'like',
-      disliked: reaction?.reaction === 'dislike',
-      favorite: !!db.prepare('SELECT 1 FROM favorites WHERE user_id=? AND video_id=?').get(user.id, video.id),
-      watchLater: !!db.prepare('SELECT 1 FROM watch_later WHERE user_id=? AND video_id=?').get(user.id, video.id),
-      following: !!db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND creator_id=?').get(user.id, video.creator_id)
-    };
-  }
-  const related = db.prepare(videoSelect + ` WHERE v.id<>? AND v.status='published' AND v.visibility='public' AND v.category=? AND (${discoveryPredicate}) ORDER BY v.views DESC LIMIT 10`).all(video.id, video.category) as any[];
-  const variants = db.prepare('SELECT height,width,bitrate,url,codec FROM video_variants WHERE video_id=? ORDER BY height DESC').all(video.id);
-  res.json({ video: hydrateVideo(video), viewer, variants, related: hydrateVideos(related) });
-});
-
-app.post('/api/videos/:id/view', writeLimit, async (req, res) => {
-  try {
-    const data = z.object({
-      sessionId: z.string().min(8).max(100),
-      watchSeconds: z.number().min(0).max(86_400),
-      currentTime: z.number().min(0).max(86_400).optional(),
-      completion: z.number().min(0).max(1)
-    }).parse(req.body);
-
-    const video = db.prepare('SELECT id,creator_id,duration_seconds,views FROM videos WHERE id=?').get(routeParam(req, 'id')) as any;
-    if (!video) return res.status(404).json({ error: 'Видео не найдено' });
-
-    const user = await optionalUser(req);
-    const viewerKey = buildViewerKey(req, user);
-    const stamp = now();
-    const watchSeconds = Math.floor(data.watchSeconds);
-    const currentTime = Math.max(0, data.currentTime ?? data.watchSeconds);
-    const threshold = thresholdForVideo(Number(video.duration_seconds || 0));
-
-    let row = db.prepare(`
-      SELECT id,watch_seconds,counted
-      FROM video_views
-      WHERE video_id=? AND session_id=?
-      LIMIT 1
-    `).get(routeParam(req, 'id'), data.sessionId) as any;
-
-    if (!row) {
-      const id = uid();
-      db.prepare(`
-        INSERT INTO video_views (
-          id,video_id,user_id,session_id,viewer_key,watch_seconds,current_position,
-          completion,counted,counted_at,last_seen_at,created_at
-        ) VALUES (?,?,?,?,?,?,?,?,0,NULL,?,?)
-      `).run(
-        id,
-        routeParam(req, 'id'),
-        user?.id || null,
-        data.sessionId,
-        viewerKey,
-        watchSeconds,
-        currentTime,
-        data.completion,
-        stamp,
-        stamp
-      );
-      row = { id, watch_seconds: watchSeconds, counted: 0 };
-    } else {
-      db.prepare(`
-        UPDATE video_views
-        SET
-          user_id=COALESCE(user_id,?),
-          viewer_key=?,
-          watch_seconds=MAX(watch_seconds,?),
-          current_position=?,
-          completion=MAX(completion,?),
-          last_seen_at=?
-        WHERE id=?
-      `).run(
-        user?.id || null,
-        viewerKey,
-        watchSeconds,
-        currentTime,
-        data.completion,
-        stamp,
-        row.id
-      );
-      row.watch_seconds = Math.max(Number(row.watch_seconds || 0), watchSeconds);
-    }
-
-    let countedView = false;
-    if (!row.counted && Number(row.watch_seconds) >= threshold) {
-      const cutoff = new Date(Date.now() - VIEW_DEDUPE_MINUTES * 60_000).toISOString();
-      const recentCredit = db.prepare(`
-        SELECT id
-        FROM video_views
-        WHERE
-          video_id=?
-          AND viewer_key=?
-          AND counted=1
-          AND counted_at>=?
-          AND id<>?
-        LIMIT 1
-      `).get(routeParam(req, 'id'), viewerKey, cutoff, row.id);
-
-      if (!recentCredit) {
-        db.prepare('UPDATE video_views SET counted=1,counted_at=? WHERE id=?').run(stamp, row.id);
-        db.prepare('UPDATE videos SET views=views+1 WHERE id=?').run(routeParam(req, 'id'));
-        countedView = true;
-      }
-    }
-
-    if (user) {
-      db.prepare(`
-        INSERT INTO history (user_id,video_id,progress_seconds,last_watched_at)
-        VALUES (?,?,?,?)
-        ON CONFLICT(user_id,video_id)
-        DO UPDATE SET
-          progress_seconds=excluded.progress_seconds,
-          last_watched_at=excluded.last_watched_at
-      `).run(user.id, routeParam(req, 'id'), Math.floor(currentTime), stamp);
-    }
-
-    const publicViews = Number((db.prepare('SELECT views FROM videos WHERE id=?').get(routeParam(req, 'id')) as any)?.views || 0);
-    res.json({
-      ok: true,
-      countedView,
-      publicViews,
-      watchSeconds: Number(row.watch_seconds),
-      viewThresholdSeconds: threshold,
-      dedupeMinutes: VIEW_DEDUPE_MINUTES
-    });
-  } catch (error) { fail(res, error); }
-});
-
-// REACTIONS / SOCIAL
-app.post('/api/videos/:id/reaction', writeLimit, requireAuth, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const videoId = routeParam(req, 'id');
-    const { reaction } = z.object({ reaction: z.enum(['like', 'dislike', 'none']) }).parse(req.body);
-    const old = db.prepare('SELECT reaction FROM video_reactions WHERE user_id=? AND video_id=?').get(user.id, videoId) as any;
-    if (old) {
-      const column = old.reaction === 'like' ? 'likes' : 'dislikes';
-      db.prepare(`UPDATE videos SET ${column}=MAX(0,${column}-1) WHERE id=?`).run(videoId);
-    }
-    db.prepare('DELETE FROM video_reactions WHERE user_id=? AND video_id=?').run(user.id, videoId);
-    if (reaction !== 'none') {
-      db.prepare('INSERT INTO video_reactions (user_id,video_id,reaction,created_at) VALUES (?,?,?,?)').run(user.id, videoId, reaction, now());
-      const column = reaction === 'like' ? 'likes' : 'dislikes';
-      db.prepare(`UPDATE videos SET ${column}=${column}+1 WHERE id=?`).run(videoId);
-    }
-    const counts = db.prepare('SELECT likes,dislikes FROM videos WHERE id=?').get(videoId) as any;
-    res.json({ reaction, liked: reaction === 'like', disliked: reaction === 'dislike', likes: Number(counts?.likes || 0), dislikes: Number(counts?.dislikes || 0) });
-  } catch (error) { fail(res, error); }
-});
-
-for (const [path, table, counter] of [['favorite', 'favorites', 'favorites_count'], ['watch-later', 'watch_later', null]] as const) {
-  app.post(`/api/videos/:id/${path}`, writeLimit, requireAuth, (req, res) => {
-    const user = (req as any).user;
-    const videoId = routeParam(req, 'id');
-    const old = db.prepare(`SELECT 1 FROM ${table} WHERE user_id=? AND video_id=?`).get(user.id, videoId);
-    if (old) {
-      db.prepare(`DELETE FROM ${table} WHERE user_id=? AND video_id=?`).run(user.id, videoId);
-      if (counter) db.prepare(`UPDATE videos SET ${counter}=MAX(0,${counter}-1) WHERE id=?`).run(videoId);
-    } else {
-      db.prepare(`INSERT INTO ${table} (user_id,video_id,created_at) VALUES (?,?,?)`).run(user.id, videoId, now());
-      if (counter) db.prepare(`UPDATE videos SET ${counter}=${counter}+1 WHERE id=?`).run(videoId);
-    }
-    const counts = db.prepare('SELECT favorites_count FROM videos WHERE id=?').get(videoId) as any;
-    res.json({ active: !old, favoritesCount: Number(counts?.favorites_count || 0) });
-  });
-}
-
-app.post('/api/creators/:id/follow', writeLimit, requireAuth, (req, res) => {
-  const user = (req as any).user;
-  const creatorId = routeParam(req, 'id');
-  if (user.id === creatorId) return res.status(400).json({ error: 'Нельзя подписаться на себя' });
-  const old = db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND creator_id=?').get(user.id, creatorId);
-  if (old) db.prepare('DELETE FROM follows WHERE follower_id=? AND creator_id=?').run(user.id, creatorId);
-  else {
-    db.prepare('INSERT INTO follows (follower_id,creator_id,created_at) VALUES (?,?,?)').run(user.id, creatorId, now());
-    notify(creatorId, 'new_follower', `${user.display_name} (@${user.username}) подписался на вас.`, { actorId: user.id, targetType: 'user', targetId: user.id });
-  }
-  const followers = Number((db.prepare('SELECT COUNT(*) c FROM follows WHERE creator_id=?').get(creatorId) as any)?.c || 0);
-  res.json({ following: !old, followers });
-});
-
-// COMMENTS
-const commentSelect = `
-  SELECT
-    c.*,
-    u.username,
-    u.display_name,
-    u.avatar_url,
-    u.comment_name_mode,
-    CASE WHEN u.comment_name_mode='username' THEN '@' || u.username ELSE u.display_name END AS author_label,
-    CASE
-      WHEN cl.user_id IS NOT NULL THEN 'like'
-      WHEN cd.user_id IS NOT NULL THEN 'dislike'
-      ELSE 'none'
-    END AS viewer_reaction
-  FROM comments c
-  JOIN users u ON u.id=c.user_id
-  LEFT JOIN comment_likes cl ON cl.comment_id=c.id AND cl.user_id=?
-  LEFT JOIN comment_dislikes cd ON cd.comment_id=c.id AND cd.user_id=?
-`;
-
-app.get('/api/videos/:id/comments', async (req, res) => {
-  const viewer = await optionalUser(req);
-  const viewerId = viewer?.id || '';
-  const rows = db.prepare(`${commentSelect} WHERE c.video_id=? AND c.hidden=0 ORDER BY c.pinned DESC,(c.likes-c.dislikes) DESC,c.created_at DESC`).all(viewerId, viewerId, routeParam(req, 'id'));
-  res.json({ comments: rows });
-});
-app.post('/api/videos/:id/comments', writeLimit, requireAuth, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const videoId = routeParam(req, 'id');
-    const data = z.object({ body: z.string().trim().min(1).max(2000), parentId: z.string().nullable().optional() }).parse(req.body);
-    let parentId: string | null = null;
-    let replyTarget: any = null;
-    if (data.parentId) {
-      replyTarget = db.prepare('SELECT id,parent_id,user_id FROM comments WHERE id=? AND video_id=? AND hidden=0').get(data.parentId, videoId) as any;
-      if (!replyTarget) return res.status(400).json({ error: 'Комментарий для ответа не найден' });
-      parentId = replyTarget.parent_id || replyTarget.id;
-    }
-
-    const id = uid();
-    const body = cleanText(data.body, 2000);
-    db.prepare('INSERT INTO comments (id,video_id,user_id,parent_id,body,created_at) VALUES (?,?,?,?,?,?)').run(id, videoId, user.id, parentId, body, now());
-    db.prepare('UPDATE videos SET comments_count=comments_count+1 WHERE id=?').run(videoId);
-    const video = db.prepare('SELECT creator_id,title FROM videos WHERE id=?').get(videoId) as any;
-
-    if (replyTarget && replyTarget.user_id !== user.id) {
-      notify(replyTarget.user_id, 'comment_reply', `${user.display_name} (@${user.username}) ответил на ваш комментарий.`, { actorId: user.id, targetType: 'video', targetId: videoId, context: { commentBody: body } });
-    }
-    if (video && video.creator_id !== user.id && video.creator_id !== replyTarget?.user_id) {
-      notify(video.creator_id, 'comment', `${user.display_name} (@${user.username}) оставил комментарий к «${video.title}».`, { actorId: user.id, targetType: 'video', targetId: videoId, context: { commentBody: body } });
-    }
-
-    const row = db.prepare(`${commentSelect} WHERE c.id=?`).get(user.id, user.id, id);
-    res.status(201).json({ comment: row });
-  } catch (error) { fail(res, error); }
-});
-
-app.post('/api/comments/:id/reaction', writeLimit, requireAuth, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const commentId = routeParam(req, 'id');
-    const { reaction } = z.object({ reaction: z.enum(['like', 'dislike', 'none']) }).parse(req.body);
-    const liked = !!db.prepare('SELECT 1 FROM comment_likes WHERE user_id=? AND comment_id=?').get(user.id, commentId);
-    const disliked = !!db.prepare('SELECT 1 FROM comment_dislikes WHERE user_id=? AND comment_id=?').get(user.id, commentId);
-
-    if (liked) {
-      db.prepare('DELETE FROM comment_likes WHERE user_id=? AND comment_id=?').run(user.id, commentId);
-      db.prepare('UPDATE comments SET likes=MAX(0,likes-1) WHERE id=?').run(commentId);
-    }
-    if (disliked) {
-      db.prepare('DELETE FROM comment_dislikes WHERE user_id=? AND comment_id=?').run(user.id, commentId);
-      db.prepare('UPDATE comments SET dislikes=MAX(0,dislikes-1) WHERE id=?').run(commentId);
-    }
-
-    if (reaction === 'like') {
-      db.prepare('INSERT OR IGNORE INTO comment_likes (user_id,comment_id,created_at) VALUES (?,?,?)').run(user.id, commentId, now());
-      db.prepare('UPDATE comments SET likes=likes+1 WHERE id=?').run(commentId);
-    } else if (reaction === 'dislike') {
-      db.prepare('INSERT OR IGNORE INTO comment_dislikes (user_id,comment_id,created_at) VALUES (?,?,?)').run(user.id, commentId, now());
-      db.prepare('UPDATE comments SET dislikes=dislikes+1 WHERE id=?').run(commentId);
-    }
-
-    const counts = db.prepare('SELECT likes,dislikes FROM comments WHERE id=?').get(commentId) as any;
-    res.json({ reaction, likes: Number(counts?.likes || 0), dislikes: Number(counts?.dislikes || 0) });
-  } catch (error) { fail(res, error); }
-});
-
-// Legacy endpoint kept for older clients during the 6.x transition.
-app.post('/api/comments/:id/like', writeLimit, requireAuth, (req, res) => {
-  const user = (req as any).user;
-  const commentId = routeParam(req, 'id');
-  const old = db.prepare('SELECT 1 FROM comment_likes WHERE user_id=? AND comment_id=?').get(user.id, commentId);
-  if (old) {
-    db.prepare('DELETE FROM comment_likes WHERE user_id=? AND comment_id=?').run(user.id, commentId);
-    db.prepare('UPDATE comments SET likes=MAX(0,likes-1) WHERE id=?').run(commentId);
-  } else {
-    const hadDislike = !!db.prepare('SELECT 1 FROM comment_dislikes WHERE user_id=? AND comment_id=?').get(user.id, commentId);
-    db.prepare('DELETE FROM comment_dislikes WHERE user_id=? AND comment_id=?').run(user.id, commentId);
-    db.prepare('INSERT INTO comment_likes (user_id,comment_id,created_at) VALUES (?,?,?)').run(user.id, commentId, now());
-    db.prepare(`UPDATE comments SET likes=likes+1${hadDislike ? ',dislikes=MAX(0,dislikes-1)' : ''} WHERE id=?`).run(commentId);
-  }
-  const counts = db.prepare('SELECT likes,dislikes FROM comments WHERE id=?').get(commentId) as any;
-  res.json({ liked: !old, likes: Number(counts?.likes || 0), dislikes: Number(counts?.dislikes || 0) });
-});
+registerCommentsRoutes(app, { db, optionalUser, requireAuth, writeLimit, now, uid, notify });
 
 // USER CENTER / PROFILE / LIBRARY
 function libraryQuery(table: string) {
@@ -990,118 +481,9 @@ app.post('/api/me/notifications/read', writeLimit, requireAuth, (req, res) => {
   res.json({ ok: true });
 });
 
-app.get('/api/me/playlists', requireAuth, (req, res) => {
-  const user = (req as any).user;
-  const videoId = typeof req.query.videoId === 'string' ? req.query.videoId : '';
-  const audience = ['admin', 'moderator'].includes(user.role) ? 'staff' : 'owner';
-  const base = `SELECT p.*, ${playlistSummaryColumns(audience, discoveryPredicate)}`;
-  const playlists = videoId
-    ? db.prepare(base + `,(SELECT COUNT(*) FROM playlist_items pi WHERE pi.playlist_id=p.id AND pi.video_id=?) contains_video FROM playlists p WHERE p.owner_id=? ORDER BY p.updated_at DESC`).all(videoId, user.id)
-    : db.prepare(base + `,0 contains_video FROM playlists p WHERE p.owner_id=? ORDER BY p.updated_at DESC`).all(user.id);
-  res.json({ playlists });
-});
-app.post('/api/me/playlists', writeLimit, requireAuth, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const data = z.object({ title: z.string().min(1).max(100), description: z.string().max(1000).default(''), visibility: z.enum(['public', 'unlisted', 'private']).default('private') }).parse(req.body);
-    const id = uid(); const t = now();
-    db.prepare('INSERT INTO playlists (id,owner_id,title,description,visibility,created_at,updated_at) VALUES (?,?,?,?,?,?,?)')
-      .run(id, user.id, cleanText(data.title, 100), cleanText(data.description, 1000), data.visibility, t, t);
-    res.status(201).json({ playlist: db.prepare('SELECT * FROM playlists WHERE id=?').get(id) });
-  } catch (error) { fail(res, error); }
-});
+registerPlaylistsRoutes(app, { db, optionalUser, requireAuth, writeLimit, now, uid, hydrateVideos, discoveryPredicate });
 
-app.patch('/api/me/playlists/:id', writeLimit, requireAuth, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const id = routeParam(req, 'id');
-    const current = db.prepare('SELECT * FROM playlists WHERE id=? AND owner_id=?').get(id, user.id) as any;
-    if (!current) return res.status(404).json({ error: 'Плейлист не найден' });
-    const data = z.object({
-      title: z.string().min(1).max(100).optional(),
-      description: z.string().max(1000).optional(),
-      visibility: z.enum(['public', 'unlisted', 'private']).optional()
-    }).parse(req.body);
-    const title = data.title === undefined ? current.title : cleanText(data.title, 100);
-    const description = data.description === undefined ? current.description : cleanText(data.description, 1000);
-    const visibility = data.visibility ?? current.visibility;
-    db.prepare('UPDATE playlists SET title=?,description=?,visibility=?,updated_at=? WHERE id=? AND owner_id=?')
-      .run(title, description, visibility, now(), id, user.id);
-    res.json({ playlist: db.prepare('SELECT * FROM playlists WHERE id=?').get(id) });
-  } catch (error) { fail(res, error); }
-});
-
-app.delete('/api/me/playlists/:id', writeLimit, requireAuth, (req, res) => {
-  const user = (req as any).user;
-  const id = routeParam(req, 'id');
-  const playlist = db.prepare('SELECT id FROM playlists WHERE id=? AND owner_id=?').get(id, user.id);
-  if (!playlist) return res.status(404).json({ error: 'Плейлист не найден' });
-  db.prepare('DELETE FROM playlists WHERE id=? AND owner_id=?').run(id, user.id);
-  res.json({ ok: true });
-});
-app.get('/api/playlists/:id', async (req, res) => {
-  const playlist = db.prepare(`SELECT p.*,u.username,u.display_name owner_name FROM playlists p JOIN users u ON u.id=p.owner_id WHERE p.id=?`).get(routeParam(req, 'id')) as any;
-  if (!playlist) return res.status(404).json({ error: 'Плейлист не найден' });
-  const viewer = await optionalUser(req);
-  if (playlist.visibility === 'private' && viewer?.id !== playlist.owner_id) return res.status(404).json({ error: 'Плейлист не найден' });
-  const isStaff = !!viewer && ['moderator', 'admin'].includes(viewer.role);
-  const videos = db.prepare(playlistVideoRowsQuery(videoSelect, discoveryPredicate))
-    .all(routeParam(req, 'id'), viewer?.id || '', isStaff ? 1 : 0) as any[];
-  res.json({ playlist, videos: hydrateVideos(videos) });
-});
-app.post('/api/playlists/:id/videos/:videoId', writeLimit, requireAuth, (req, res) => {
-  const user = (req as any).user;
-  const playlistId = routeParam(req, 'id');
-  const videoId = routeParam(req, 'videoId');
-  const playlist = db.prepare('SELECT * FROM playlists WHERE id=? AND owner_id=?').get(playlistId, user.id) as any;
-  if (!playlist) return res.status(404).json({ error: 'Плейлист не найден' });
-  const old = db.prepare('SELECT 1 FROM playlist_items WHERE playlist_id=? AND video_id=?').get(playlistId, videoId);
-  if (!old) {
-    // Removing an old entry remains possible even if the video became private later.
-    // New entries must be videos the playlist owner is allowed to view.
-    const candidate = db.prepare('SELECT creator_id,status,visibility FROM videos WHERE id=?').get(videoId) as
-      { creator_id: string; status: string; visibility: string } | undefined;
-    if (!canViewPlaylistVideo(candidate, user)) return res.status(404).json({ error: 'Видео не найдено' });
-  }
-  if (old) db.prepare('DELETE FROM playlist_items WHERE playlist_id=? AND video_id=?').run(playlistId, videoId);
-  else {
-    const position = Number((db.prepare('SELECT COALESCE(MAX(position),-1)+1 p FROM playlist_items WHERE playlist_id=?').get(playlistId) as any).p || 0);
-    db.prepare('INSERT INTO playlist_items (playlist_id,video_id,position,added_at) VALUES (?,?,?,?)').run(playlistId, videoId, position, now());
-  }
-  db.prepare('UPDATE playlists SET updated_at=? WHERE id=?').run(now(), playlistId);
-  res.json({ active: !old });
-});
-
-app.get('/api/creator/:username', async (req, res) => {
-  const creator = db.prepare(`SELECT id,username,display_name,avatar_url,banner_url,bio,created_at,(SELECT COUNT(*) FROM follows WHERE creator_id=users.id) followers FROM users WHERE username=?`).get(routeParam(req, 'username')) as any;
-  if (!creator) return res.status(404).json({ error: 'Автор не найден' });
-  const videos = db.prepare(videoSelect + ` WHERE v.creator_id=? AND v.status='published' AND v.visibility='public' AND (${discoveryPredicate}) ORDER BY v.published_at DESC`).all(creator.id) as any[];
-  const playlists = db.prepare(`SELECT p.id,p.title,p.description,p.visibility,p.updated_at,${playlistSummaryColumns('public', discoveryPredicate)} FROM playlists p WHERE p.owner_id=? AND p.visibility='public' ORDER BY p.updated_at DESC LIMIT 20`).all(creator.id);
-  const viewer = await optionalUser(req);
-  const following = viewer ? !!db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND creator_id=?').get(viewer.id, creator.id) : false;
-  res.json({ creator, videos: hydrateVideos(videos), playlists, viewer: { following, isOwner: viewer?.id === creator.id } });
-});
-
-// STREAMS
-app.get('/api/streams', (_req, res) => {
-  const rows = db.prepare(`SELECT s.*,u.username,u.display_name creator_name,u.avatar_url creator_avatar FROM streams s JOIN users u ON u.id=s.creator_id ORDER BY CASE s.status WHEN 'live' THEN 0 WHEN 'upcoming' THEN 1 ELSE 2 END,s.viewer_count DESC`).all();
-  res.json({ streams: rows });
-});
-app.get('/api/streams/:id', (req, res) => {
-  const stream = db.prepare(`SELECT s.*,u.username,u.display_name creator_name,u.avatar_url creator_avatar FROM streams s JOIN users u ON u.id=s.creator_id WHERE s.id=?`).get(routeParam(req, 'id'));
-  if (!stream) return res.status(404).json({ error: 'Стрим не найден' });
-  const chat = db.prepare(`SELECT m.*,u.display_name,u.avatar_url FROM stream_chat_messages m JOIN users u ON u.id=m.user_id WHERE stream_id=? ORDER BY created_at DESC LIMIT 100`).all(routeParam(req, 'id')).reverse();
-  res.json({ stream, chat });
-});
-app.post('/api/streams/:id/chat', writeLimit, requireAuth, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const { body } = z.object({ body: z.string().trim().min(1).max(500) }).parse(req.body);
-    const id = uid(); const created = now();
-    db.prepare('INSERT INTO stream_chat_messages (id,stream_id,user_id,body,created_at) VALUES (?,?,?,?,?)').run(id, routeParam(req, 'id'), user.id, cleanText(body, 500), created);
-    res.status(201).json({ id, body: cleanText(body, 500), display_name: user.display_name, avatar_url: user.avatar_url, created_at: created });
-  } catch (error) { fail(res, error); }
-});
+registerStreamsRoutes(app, { db, requireAuth, writeLimit, now, uid });
 
 // UPLOAD / STUDIO
 const videoUploadStorage = multer.diskStorage({
@@ -2036,102 +1418,7 @@ app.patch('/api/mod/videos/:id', ...requireRole('moderator', 'admin'), (req, res
   } catch (error) { fail(res, error); }
 });
 
-// Region control plane remains reachable to authenticated administrators.
-// HTTP gating is optional; physical server/CDN shutdown is not implemented.
-const nodeFields = z.object({label:z.string().min(1).max(100),endpoint:z.string().max(500),state:z.enum(NODE_STATES)}).strict();
-app.get('/api/admin/regional-nodes', ...requireRole('admin'), (_req,res) => {
-  res.set('Cache-Control','private, no-store').json({nodes:listRegionalNodes(db,localNodeId,discoveryConfig.region),localNodeId:localNodeId || null,localRegion:discoveryConfig.region,routingActive:false});
-});
-app.post('/api/admin/regional-nodes', ...requireRole('admin'), (req,res) => {
-  try {
-    const input=nodeFields.extend({id:z.string().refine(validNodeId),region:z.enum(['GLOBAL','EU','RU','OTHER']),role:z.enum(NODE_ROLES)}).strict().parse(req.body);
-    const actor=(req as any).user.id;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      if(getRegionalNode(db,input.id)) {db.exec('ROLLBACK');return res.status(409).json({error:'ID узла уже занят'});}
-      const node=createRegionalNode(db,input,actor);
-      audit(actor,'admin.region.node.create','regional_node',node.id,{region:node.region,role:node.role,state:node.state});
-      db.exec('COMMIT');
-      return res.status(201).json({node});
-    } catch(error) {db.exec('ROLLBACK');throw error;}
-  } catch(error) {fail(res,error);}
-});
-app.patch('/api/admin/regional-nodes/:id', ...requireRole('admin'), (req,res) => {
-  try {
-    const id=routeParam(req,'id');
-    const changes=nodeFields.parse(req.body);
-    const actor=(req as any).user.id;
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      if(!getRegionalNode(db,id)) {db.exec('ROLLBACK');return res.status(404).json({error:'Узел не найден'});}
-      const node=updateRegionalNode(db,id,changes,actor);
-      audit(actor,'admin.region.node.update','regional_node',id,{state:node.state});
-      db.exec('COMMIT');
-      return res.json({node});
-    } catch(error) {db.exec('ROLLBACK');throw error;}
-  } catch(error) {fail(res,error);}
-});
-app.get('/api/admin/regions', ...requireRole('admin'), (_req, res) => {
-  res.json({ regions: listRegionPolicies(db), serviceEnforcementActive: serviceConfig.enabled, serviceStatus: regionalServiceStatus(db,serviceConfig), phoneVerificationActive: phoneRegionService.enabled, discoveryFilterActive: discoveryConfig.enabled, playbackEnforcementActive: playbackConfig.playbackEnabled, instanceRegion: discoveryConfig.region });
-});
-app.patch('/api/admin/regions/:code', ...requireRole('admin'), (req, res) => {
-  try {
-    const code = routeParam(req, 'code');
-    if (!isRegionCode(code)) return res.status(404).json({ error: 'Регион не найден' });
-    const data = z.object({
-      serviceMode: z.enum(['active', 'read_only', 'disabled']).optional(),
-      recommendationOverride: z.object({
-        recencyFactor: z.number().optional(),
-        recencyHours: z.number().optional(),
-        popularityDivisor: z.number().optional(),
-        engagementFactor: z.number().optional(),
-        affinityBonus: z.number().optional(),
-        followBonus: z.number().optional()
-      }).strict().optional()
-    }).strict().parse(req.body);
-    const actor = (req as any).user;
-    const region = updateRegionPolicy(db, code, data, actor.id);
-    audit(actor.id, 'admin.region.policy', 'region', code, {
-      serviceMode: region.serviceMode, recommendationOverride: region.recommendationOverride,
-      serviceEnforcementActive: serviceConfig.enabled
-    });
-    res.json({ region, serviceEnforcementActive: serviceConfig.enabled, serviceStatus: regionalServiceStatus(db,serviceConfig) });
-  } catch (error) { fail(res, error); }
-});
-app.get('/api/admin/regions/preview/:code', ...requireRole('admin'), (req, res) => {
-  const code = routeParam(req, 'code');
-  if (!isRegionCode(code)) return res.status(404).json({error:'Регион не найден'});
-  const videoId = typeof req.query.videoId === 'string' ? req.query.videoId : undefined;
-  if (videoId && !db.prepare('SELECT id FROM videos WHERE id=?').get(videoId)) return res.status(404).json({error:'Видео не найдено'});
-  const context = resolveInstanceRegionContext(null, {enabled:true,region:code});
-  res.set('Cache-Control','no-store').json({context, read:evaluateRegionalAccess(db,context,'GET',videoId), write:evaluateRegionalAccess(db,context,'POST',videoId), previewOnly:true});
-});
-app.get('/api/admin/videos/:id/regions', ...requireRole('admin'), (req, res) => {
-  const videoId = routeParam(req, 'id');
-  const video = db.prepare('SELECT id,title FROM videos WHERE id=?').get(videoId);
-  if (!video) return res.status(404).json({ error: 'Видео не найдено' });
-  res.json({ video, regions: listVideoRegionRules(db, videoId), enforcementActive: playbackConfig.playbackEnabled });
-});
-app.put('/api/admin/videos/:id/regions/:code', ...requireRole('admin'), (req, res) => {
-  try {
-    const code = routeParam(req, 'code');
-    if (!isRegionCode(code)) return res.status(404).json({ error: 'Регион не найден' });
-    const videoId = routeParam(req, 'id');
-    if (!db.prepare('SELECT id FROM videos WHERE id=?').get(videoId)) {
-      return res.status(404).json({ error: 'Видео не найдено' });
-    }
-    const data = z.object({
-      mode: z.enum(['inherit', 'hidden', 'blocked']),
-      reason: z.string().max(500).default('')
-    }).strict().parse(req.body);
-    const actor = (req as any).user;
-    updateVideoRegionRule(db, videoId, code, data.mode, data.reason, actor.id);
-    audit(actor.id, 'admin.region.video_rule', 'video', videoId, {
-      region: code, mode: data.mode, reason: data.reason, enforcementActive: playbackConfig.playbackEnabled
-    });
-    res.json({ ok: true, regions: listVideoRegionRules(db, videoId), enforcementActive: playbackConfig.playbackEnabled });
-  } catch (error) { fail(res, error); }
-});
+registerRegionalAdminRoutes(app, { db, requireRole, discoveryConfig, playbackConfig, serviceConfig, phoneRegionService, localNodeId, audit });
 
 // ADMIN
 app.get('/api/admin/dashboard', ...requireRole('admin'), (_req, res) => {
@@ -2294,8 +1581,7 @@ app.patch('/api/admin/categories/:id', ...requireRole('admin'), (req, res) => {
   } catch (error) { fail(res, error); }
 });
 
-// SQUADS
-app.get('/api/squads', (_req, res) => res.json({ squads: db.prepare(`SELECT s.*,u.display_name owner_name,(SELECT COUNT(*) FROM squad_members WHERE squad_id=s.id) members FROM squads s JOIN users u ON u.id=s.owner_id ORDER BY s.created_at DESC`).all() }));
+registerSquadsRoutes(app, { db });
 
 // SPA production
 const dist = resolve('./dist');

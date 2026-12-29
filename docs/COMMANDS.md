@@ -28,7 +28,8 @@ JWT_SECRET и PHONE_HASH_SECRET должны различаться; ключ т
 
 | Команда | Назначение |
 |---|---|
-| `npm test` | Все тесты |
+| `npm test` | Все тесты; автоматическое обнаружение tests/**/*.test.ts |
+| `npm run test:routes` | HTTP-регрессии вынесенных маршрутов |
 | `npm run test:regions` | Региональные политики, маршрутизация, защита медиа, режимы, реестр |
 | `npm run test:phone` | Подтверждение телефона |
 | `npm run test:uploads` | Загрузки и проверка сигнатур |
@@ -90,5 +91,7 @@ REGION_SERVICE_ENFORCEMENT=true
 - [Режимы обслуживания](REGIONAL_SERVICE.md)
 - [Подключение SMS](PHONE_REGION.md)
 - [CI и диагностика](CI.md)
+
+[Модульная архитектура и план рефакторинга](MODULAR_ARCHITECTURE.md).
 
 При добавлении или изменении npm-команд обновляй этот справочник вместе с package.json.

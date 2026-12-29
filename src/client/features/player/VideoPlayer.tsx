@@ -1,0 +1,161 @@
+import { useEffect, useRef, useState } from 'react';
+import Hls from 'hls.js';
+import { api } from '../../api.ts';
+import { VIDEO_PLACEHOLDER } from '../../components/common.tsx';
+
+type PlayerLevel = { index: number; height: number; bitrate: number };
+export function VideoPlayer({
+  url,
+  videoId,
+  variants = [],
+  poster,
+  onViewCounted
+}: {
+  url: string;
+  videoId?: string;
+  variants?: Array<{ height: number; bitrate: number }>;
+  poster?: string;
+  onViewCounted?: (publicViews: number) => void;
+}) {
+  const ref = useRef<HTMLVideoElement>(null);
+  const hlsRef = useRef<Hls | null>(null);
+  const session = useRef(crypto.randomUUID());
+  const watchedSeconds = useRef(0);
+  const lastMediaTime = useRef<number | null>(null);
+  const lastSentWatch = useRef(0);
+  const countedLocally = useRef(false);
+  const [levels, setLevels] = useState<PlayerLevel[]>([]);
+  const [quality, setQuality] = useState(-1);
+
+  useEffect(() => {
+    session.current = crypto.randomUUID();
+    watchedSeconds.current = 0;
+    lastMediaTime.current = null;
+    lastSentWatch.current = 0;
+    countedLocally.current = false;
+
+    const el = ref.current;
+    if (!el) return;
+    let hls: Hls | undefined;
+    setLevels([]);
+    setQuality(-1);
+
+    if (url.includes('.m3u8') && Hls.isSupported()) {
+      hls = new Hls({ enableWorker: true, startLevel: -1 });
+      hlsRef.current = hls;
+      hls.loadSource(url);
+      hls.attachMedia(el);
+      hls.on(Hls.Events.MANIFEST_PARSED, () => {
+        const seen = new Set<number>();
+        const parsed = hls!.levels
+          .map((level, index) => ({ index, height: level.height || 0, bitrate: level.bitrate || 0 }))
+          .filter(level => {
+            if (level.height <= 0 || seen.has(level.height)) return false;
+            seen.add(level.height);
+            return true;
+          })
+          .sort((a, b) => b.height - a.height);
+        setLevels(parsed);
+      });
+    } else {
+      el.src = url;
+      hlsRef.current = null;
+    }
+
+    return () => {
+      hlsRef.current = null;
+      hls?.destroy();
+    };
+  }, [url, videoId]);
+
+  const selectQuality = (value: number) => {
+    setQuality(value);
+    if (hlsRef.current) hlsRef.current.currentLevel = value;
+  };
+
+  const sendWatchProgress = async (force = false) => {
+    const el = ref.current;
+    if (!el || !videoId) return;
+
+    const watched = Math.max(0, Math.floor(watchedSeconds.current));
+    if (watched <= 0) return;
+    if (!force && watched - lastSentWatch.current < 5 && !(watched >= 10 && lastSentWatch.current < 10)) return;
+
+    lastSentWatch.current = watched;
+
+    try {
+      const result: any = await api(`/api/videos/${videoId}/view`, {
+        method: 'POST',
+        body: JSON.stringify({
+          sessionId: session.current,
+          watchSeconds: watched,
+          currentTime: Math.max(0, el.currentTime || 0),
+          completion: el.duration ? Math.min(1, watchedSeconds.current / el.duration) : 0
+        })
+      });
+
+      if (result.countedView && !countedLocally.current) {
+        countedLocally.current = true;
+        onViewCounted?.(Number(result.publicViews || 0));
+      }
+    } catch {
+      // Playback should never stop because analytics failed.
+    }
+  };
+
+  const progress = () => {
+    const el = ref.current;
+    if (!el) return;
+
+    const current = Math.max(0, el.currentTime || 0);
+
+    if (el.paused || el.seeking || el.readyState < 2) {
+      lastMediaTime.current = current;
+      return;
+    }
+
+    if (lastMediaTime.current != null) {
+      const mediaDelta = current - lastMediaTime.current;
+      const rate = Math.max(0.25, el.playbackRate || 1);
+      const activeWatchDelta = mediaDelta / rate;
+
+      // Large jumps are seeks/stalls, not genuine watch time.
+      if (activeWatchDelta > 0 && activeWatchDelta <= 5) {
+        watchedSeconds.current += activeWatchDelta;
+      }
+    }
+
+    lastMediaTime.current = current;
+
+    const watched = Math.floor(watchedSeconds.current);
+    if (watched - lastSentWatch.current >= 5 || (watched >= 10 && lastSentWatch.current < 10)) {
+      void sendWatchProgress();
+    }
+  };
+
+  const sourceLabel = variants.length ? `${Math.max(...variants.map(v => Number(v.height) || 0))}p max` : 'Source';
+
+  return <div className="player-shell">
+    <video
+      ref={ref}
+      className="player"
+      poster={poster || VIDEO_PLACEHOLDER}
+      controls
+      playsInline
+      onPlay={() => { lastMediaTime.current = ref.current?.currentTime ?? null; }}
+      onPause={() => { void sendWatchProgress(true); }}
+      onSeeking={() => { lastMediaTime.current = null; }}
+      onSeeked={() => { lastMediaTime.current = ref.current?.currentTime ?? null; }}
+      onEnded={() => { void sendWatchProgress(true); }}
+      onTimeUpdate={progress}
+    />
+    <div className="quality-menu" title="Качество видео">
+      <span>HD</span>
+      {levels.length > 0 ? <select value={quality} onChange={e => selectQuality(Number(e.target.value))}>
+        <option value={-1}>Auto</option>
+        {levels.map(level => <option key={level.index} value={level.index}>{level.height}p</option>)}
+      </select> : <span className="quality-source">{sourceLabel}</span>}
+    </div>
+  </div>;
+}
+
