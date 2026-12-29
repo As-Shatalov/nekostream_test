@@ -1,4 +1,4 @@
-import type { Express } from 'express';
+import express, { type Express } from 'express';
 import type { RouteDependencies } from '../../http/route-dependencies.ts';
 import { routeParam, fail, cleanText } from '../../http/helpers.ts';
 import { z } from 'zod';
