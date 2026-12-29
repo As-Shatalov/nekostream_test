@@ -301,8 +301,7 @@ function createMaster(videoId: string, probeInfo: Probe, variants: VariantPreset
     lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${variantBandwidth(preset)},RESOLUTION=${geometry.width}x${geometry.height},NAME="${geometry.quality}p"`);
     lines.push(`${geometry.quality}p/index.m3u8`);
   }
-  const dir = storage.localPath('transcoded',videoId);
-  writeFileSync(join(dir, 'master.m3u8'), `${lines.join('\n')}\n`, 'utf8');
+  writeFileSync(storage.localPath('transcoded',videoId,'master.m3u8'), `${lines.join('\n')}\n`, 'utf8');
 }
 
 async function extractFrame(inputPath: string, outputPath: string, timestamp: number) {
@@ -317,9 +316,8 @@ async function extractFrame(inputPath: string, outputPath: string, timestamp: nu
   if (!existsSync(outputPath)) throw new Error('FFmpeg не создал кадр');
 }
 
-async function generateThumbnailCandidates(video: any, inputPath: string, probeInfo: Probe, videoDir: string) {
-  const thumbsDir = join(videoDir, 'thumbs');
-  mkdirSync(thumbsDir, { recursive: true });
+async function generateThumbnailCandidates(video: any, inputPath: string, probeInfo: Probe) {
+  storage.ensureDirectory('transcoded',video.id,'thumbs');
   db.prepare('DELETE FROM video_thumbnail_candidates WHERE video_id=?').run(video.id);
 
   const insert = db.prepare(`INSERT INTO video_thumbnail_candidates (id,video_id,time_seconds,url,kind,created_at) VALUES (?,?,?,?,?,?)`);
@@ -329,7 +327,7 @@ async function generateThumbnailCandidates(video: any, inputPath: string, probeI
     const ratio = THUMBNAIL_RATIOS[index];
     const timeSeconds = Math.max(0, Math.min(probeInfo.duration - 0.1, probeInfo.duration * ratio));
     const fileName = `auto-${index + 1}.jpg`;
-    const outputPath = join(thumbsDir, fileName);
+    const outputPath = storage.localPath('transcoded',video.id,'thumbs',fileName);
     try {
       await extractFrame(inputPath, outputPath, timeSeconds);
       const id = uid();
@@ -346,7 +344,7 @@ async function generateThumbnailCandidates(video: any, inputPath: string, probeI
 
   if (source === 'video' && Number.isFinite(selectedTime) && selectedTime >= 0) {
     try {
-      const selectedPath = join(videoDir, 'selected-thumbnail.jpg');
+      const selectedPath = storage.localPath('transcoded',video.id,'selected-thumbnail.jpg');
       await extractFrame(inputPath, selectedPath, Math.min(selectedTime, Math.max(0, probeInfo.duration - 0.1)));
       db.prepare(`UPDATE videos SET thumbnail_url=?,thumbnail_source='video',thumbnail_time_seconds=?,updated_at=? WHERE id=?`)
         .run(storage.publicUrl('transcoded',video.id,'selected-thumbnail.jpg'), selectedTime, now(), video.id);
@@ -382,12 +380,10 @@ export async function createVideoThumbnailCandidate(videoId: string, timestamp: 
   if (!existsSync(inputPath)) throw new Error('Исходный файл не найден');
   const info = await probe(inputPath);
   const safeTime = Math.max(0, Math.min(Number(timestamp) || 0, Math.max(0, info.duration - 0.1)));
-  const videoDir = storage.localPath('transcoded',videoId);
-  const thumbsDir = join(videoDir, 'thumbs');
-  mkdirSync(thumbsDir, { recursive: true });
+  storage.ensureDirectory('transcoded',videoId,'thumbs');
   const id = uid();
   const fileName = `manual-${id}.jpg`;
-  const outputPath = join(thumbsDir, fileName);
+  const outputPath = storage.localPath('transcoded',videoId,'thumbs',fileName);
   await extractFrame(inputPath, outputPath, safeTime);
   const url = storage.publicUrl('transcoded',videoId,'thumbs',fileName);
   db.prepare(`INSERT INTO video_thumbnail_candidates (id,video_id,time_seconds,url,kind,created_at) VALUES (?,?,?,?,?,?)`)
@@ -518,7 +514,7 @@ async function processJob(job: Job, workerId: string) {
   db.prepare('DELETE FROM video_variants WHERE video_id=?').run(video.id);
 
   updateJob(job.id, 'thumbnails', 4);
-  await generateThumbnailCandidates(video, inputPath, info, videoDir);
+  await generateThumbnailCandidates(video, inputPath, info);
   addJobEvent(job.id, video.id, 'thumbnails', 'thumbnails', 4, 'Кадры для выбора обложки подготовлены');
 
   const variants = selectPresets(info);
