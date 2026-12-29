@@ -18,6 +18,7 @@ import { looksLikeImage, looksLikeImageBuffer, looksLikeVideo } from './file-sig
 import { withUploadSessionLock } from './upload-session-lock.ts';
 import { ChunkUploadError, storeUploadChunk } from './upload-chunks.ts';
 import { isRegionCode, scoreRecommendation } from './region-policy.ts';
+import { NODE_ROLES, NODE_STATES, validNodeId, listRegionalNodes, createRegionalNode, updateRegionalNode, getRegionalNode } from './region-node-registry.ts';
 import { readDiscoveryConfig, resolveInstanceRegionContext, discoveryVideoPredicate, evaluateRegionalAccess } from './region-router.ts';
 import { listRegionPolicies, listVideoRegionRules, recommendationSettingsForRegion, updateRegionPolicy, updateVideoRegionRule } from './region-store.ts';
 import { readPlaybackConfig, canPlayVideo, createVideoMediaGuard } from './video-playback-access.ts';
@@ -27,6 +28,8 @@ import { createTwilioPhoneProvider, PhoneProviderError } from './phone-provider.
 
 const discoveryConfig = readDiscoveryConfig({REGION_DISCOVERY_FILTER: process.env.REGION_DISCOVERY_FILTER, REGION_INSTANCE_CODE: process.env.REGION_INSTANCE_CODE});
 const discoveryPredicate = discoveryVideoPredicate(discoveryConfig);
+const localNodeId = process.env.REGION_NODE_ID || '';
+if (localNodeId && !validNodeId(localNodeId)) throw new Error('Invalid REGION_NODE_ID');
 const playbackConfig = readPlaybackConfig(discoveryConfig, process.env.REGION_PLAYBACK_ENFORCEMENT);
 const serviceConfig = readServiceConfig(discoveryConfig.region, process.env.REGION_SERVICE_ENFORCEMENT);
 const app = express();
@@ -2029,6 +2032,39 @@ app.patch('/api/mod/videos/:id', ...requireRole('moderator', 'admin'), (req, res
 
 // Region control plane remains reachable to authenticated administrators.
 // HTTP gating is optional; physical server/CDN shutdown is not implemented.
+const nodeFields = z.object({label:z.string().min(1).max(100),endpoint:z.string().max(500),state:z.enum(NODE_STATES)}).strict();
+app.get('/api/admin/regional-nodes', ...requireRole('admin'), (_req,res) => {
+  res.set('Cache-Control','private, no-store').json({nodes:listRegionalNodes(db,localNodeId,discoveryConfig.region),localNodeId:localNodeId || null,localRegion:discoveryConfig.region,routingActive:false});
+});
+app.post('/api/admin/regional-nodes', ...requireRole('admin'), (req,res) => {
+  try {
+    const input=nodeFields.extend({id:z.string().refine(validNodeId),region:z.enum(['GLOBAL','EU','RU','OTHER']),role:z.enum(NODE_ROLES)}).strict().parse(req.body);
+    const actor=(req as any).user.id;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if(getRegionalNode(db,input.id)) {db.exec('ROLLBACK');return res.status(409).json({error:'ID узла уже занят'});}
+      const node=createRegionalNode(db,input,actor);
+      audit(actor,'admin.region.node.create','regional_node',node.id,{region:node.region,role:node.role,state:node.state});
+      db.exec('COMMIT');
+      return res.status(201).json({node});
+    } catch(error) {db.exec('ROLLBACK');throw error;}
+  } catch(error) {fail(res,error);}
+});
+app.patch('/api/admin/regional-nodes/:id', ...requireRole('admin'), (req,res) => {
+  try {
+    const id=routeParam(req,'id');
+    const changes=nodeFields.parse(req.body);
+    const actor=(req as any).user.id;
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      if(!getRegionalNode(db,id)) {db.exec('ROLLBACK');return res.status(404).json({error:'Узел не найден'});}
+      const node=updateRegionalNode(db,id,changes,actor);
+      audit(actor,'admin.region.node.update','regional_node',id,{state:node.state});
+      db.exec('COMMIT');
+      return res.json({node});
+    } catch(error) {db.exec('ROLLBACK');throw error;}
+  } catch(error) {fail(res,error);}
+});
 app.get('/api/admin/regions', ...requireRole('admin'), (_req, res) => {
   res.json({ regions: listRegionPolicies(db), serviceEnforcementActive: serviceConfig.enabled, serviceStatus: regionalServiceStatus(db,serviceConfig), phoneVerificationActive: phoneRegionService.enabled, discoveryFilterActive: discoveryConfig.enabled, playbackEnforcementActive: playbackConfig.playbackEnabled, instanceRegion: discoveryConfig.region });
 });

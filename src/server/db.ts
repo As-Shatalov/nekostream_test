@@ -4,6 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import bcrypt from 'bcryptjs';
 import crypto from 'node:crypto';
+import { ensureNodeRegistrySchema } from './region-node-registry.ts';
 import { ensureRegionSchema } from './region-store.ts';
 import { ensurePhoneRegionSchema } from './phone-identity.ts';
 
@@ -471,6 +472,7 @@ addColumn('video_views', "last_seen_at TEXT NOT NULL DEFAULT ''");
 
 // Idempotent regionalization scaffold; legacy rows remain on their real current storage.
 ensureRegionSchema(db);
+ensureNodeRegistrySchema(db);
 ensurePhoneRegionSchema(db);
 
 // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
