@@ -27,7 +27,7 @@ const ALGORITHM_FIELDS: Array<{ key: string; label: string; step: string }> = [
   { key: 'followBonus', label: 'Подписки', step: '0.1' }
 ];
 
-function RegionPolicyEditor({ region, onSaved }: { region: RegionConfig; onSaved: () => Promise<void> }) {
+function RegionPolicyEditor({ region, serviceEnabled, onSaved }: { region: RegionConfig; serviceEnabled: boolean; onSaved: () => Promise<void> }) {
   const [mode, setMode] = useState<ServiceMode>(region.serviceMode);
   const [weights, setWeights] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -43,6 +43,11 @@ function RegionPolicyEditor({ region, onSaved }: { region: RegionConfig; onSaved
 
   const save = async (event: FormEvent) => {
     event.preventDefault();
+    if (mode !== region.serviceMode && mode !== 'active' && !window.confirm(
+      region.code === 'GLOBAL'
+        ? 'Изменить глобальный режим? Ограничение унаследуют все экземпляры с включённым контролем.'
+        : 'Ограничить обслуживание региона ' + region.code + '?'
+    )) return;
     setBusy(true); setMessage('');
     try {
       const recommendationOverride: Record<string, number> = {};
@@ -65,7 +70,7 @@ function RegionPolicyEditor({ region, onSaved }: { region: RegionConfig; onSaved
     <h3>{region.label} ({region.code})</h3>
     <p>Планируемые хранилища: аккаунты — {region.accountStorageTarget}, видео — {region.mediaStorageTarget}, CDN — {region.cdnTarget}.</p>
     <form onSubmit={save}>
-      <label>Режим работы (пока только настройка)
+      <label>Режим работы {serviceEnabled ? '(контроль включён на этом экземпляре)' : '(пока только настройка)'}
         <select value={mode} onChange={event => setMode(event.target.value as ServiceMode)}>
           <option value="active">Активен</option>
           <option value="read_only">Только просмотр</option>
@@ -124,22 +129,22 @@ function VideoRegionRuleEditor({ rule, videoId, onSaved }: {
   </tr>;
 }
 
-/** Control plane only: the production routing and media enforcement come later. */
+/** Regional control plane; physical regional routing comes later. */
 export default function RegionalAdministration() {
   const [regions, setRegions] = useState<RegionConfig[]>([]);
   const [videoId, setVideoId] = useState('');
   const [videoTitle, setVideoTitle] = useState('');
   const [loadedVideoId, setLoadedVideoId] = useState('');
-  const [discovery, setDiscovery] = useState<{active:boolean;playback:boolean;region:string} | null>(null);
+  const [discovery, setDiscovery] = useState<{active:boolean;playback:boolean;region:string;service:boolean;effectiveMode:ServiceMode} | null>(null);
   const requestId = useRef(0);
   const inputRef = useRef('');
   const [rules, setRules] = useState<VideoRule[]>([]);
   const [error, setError] = useState('');
 
   const loadRegions = async () => {
-    const data = await api<{ regions: RegionConfig[]; discoveryFilterActive:boolean; playbackEnforcementActive:boolean; instanceRegion:string }>('/api/admin/regions');
+    const data = await api<{ regions: RegionConfig[]; discoveryFilterActive:boolean; playbackEnforcementActive:boolean; instanceRegion:string; serviceEnforcementActive:boolean; serviceStatus:{effectiveMode:ServiceMode} }>('/api/admin/regions');
     setRegions(data.regions);
-    setDiscovery({active:data.discoveryFilterActive,playback:data.playbackEnforcementActive,region:data.instanceRegion});
+    setDiscovery({active:data.discoveryFilterActive,playback:data.playbackEnforcementActive,region:data.instanceRegion,service:data.serviceEnforcementActive,effectiveMode:data.serviceStatus.effectiveMode});
   };
   useEffect(() => { void loadRegions().catch(err => setError(String(err))); }, []);
 
@@ -164,10 +169,11 @@ export default function RegionalAdministration() {
 
   return <section className="panel">
     <h2>Региональная архитектура</h2>
-    <p><strong>Фильтр выдачи:</strong> {discovery?.active ? 'включён, регион экземпляра: ' + discovery.region : 'выключен'}. <strong>Защита локального воспроизведения:</strong> {discovery?.playback ? 'включена' : 'выключена'}. Режимы отключения сервиса и внешние CDN пока не ограничиваются региональными правилами. Данные не переносятся между странами.</p>
+    <p><strong>Фильтр выдачи:</strong> {discovery?.active ? 'включён, регион экземпляра: ' + discovery.region : 'выключен'}. <strong>Защита локального воспроизведения:</strong> {discovery?.playback ? 'включена' : 'выключена'}. Внешние CDN и физическое размещение данных пока не контролируются.</p>
+    <p><strong>Управление обслуживанием:</strong> {discovery?.service ? 'включено' : 'выключено'} · регион экземпляра: {discovery?.region ?? '—'} · действующий режим: {discovery?.effectiveMode ?? '—'}. GLOBAL наследуется всеми регионами. Вход и административный API сохраняются для восстановления; обычные запросы администратора тоже ограничиваются.</p>
     <p>Рекомендации используют регион подтверждённого аккаунта. Регион выдачи задаётся на сервере отдельно, не по телефону.</p>
     {error && <p className="danger">{error}</p>}
-    {regions.map(region => <RegionPolicyEditor key={region.code} region={region} onSaved={loadRegions} />)}
+    {regions.map(region => <RegionPolicyEditor key={region.code} region={region} serviceEnabled={!!discovery?.service} onSaved={loadRegions} />)}
     <section className="panel">
       <h3>Правила для конкретного видео</h3>
       <p>При включённом фильтре hidden и blocked исключают видео из поддерживаемых списков. При включённой защите воспроизведения blocked также закрывает страницу видео и локальные файлы, включая HLS. hidden оставляет прямой просмотр.</p>
