@@ -1,12 +1,11 @@
 import 'dotenv/config';
 import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
-import { basename, join, resolve } from 'node:path';
+import { join } from 'node:path';
 import { db, now, notify, uid } from './db.ts';
+import { getLocalStorage } from './storage.ts';
 
-const uploadsDir = resolve('./data/uploads');
-const mediaDir = resolve('./data/transcoded');
-mkdirSync(mediaDir, { recursive: true });
+const storage = getLocalStorage();
 
 const ffmpeg = process.env.FFMPEG_PATH || 'ffmpeg';
 const ffprobe = process.env.FFPROBE_PATH || 'ffprobe';
@@ -302,7 +301,7 @@ function createMaster(videoId: string, probeInfo: Probe, variants: VariantPreset
     lines.push(`#EXT-X-STREAM-INF:BANDWIDTH=${variantBandwidth(preset)},RESOLUTION=${geometry.width}x${geometry.height},NAME="${geometry.quality}p"`);
     lines.push(`${geometry.quality}p/index.m3u8`);
   }
-  const dir = join(mediaDir, videoId);
+  const dir = storage.localPath('transcoded',videoId);
   writeFileSync(join(dir, 'master.m3u8'), `${lines.join('\n')}\n`, 'utf8');
 }
 
@@ -334,7 +333,7 @@ async function generateThumbnailCandidates(video: any, inputPath: string, probeI
     try {
       await extractFrame(inputPath, outputPath, timeSeconds);
       const id = uid();
-      const url = `/media/${video.id}/thumbs/${fileName}`;
+      const url = storage.publicUrl('transcoded',video.id,'thumbs',fileName);
       insert.run(id, video.id, timeSeconds, url, 'auto', now());
       candidates.push({ id, timeSeconds, url });
     } catch (error) {
@@ -350,7 +349,7 @@ async function generateThumbnailCandidates(video: any, inputPath: string, probeI
       const selectedPath = join(videoDir, 'selected-thumbnail.jpg');
       await extractFrame(inputPath, selectedPath, Math.min(selectedTime, Math.max(0, probeInfo.duration - 0.1)));
       db.prepare(`UPDATE videos SET thumbnail_url=?,thumbnail_source='video',thumbnail_time_seconds=?,updated_at=? WHERE id=?`)
-        .run(`/media/${video.id}/selected-thumbnail.jpg`, selectedTime, now(), video.id);
+        .run(storage.publicUrl('transcoded',video.id,'selected-thumbnail.jpg'), selectedTime, now(), video.id);
       return;
     } catch (error) {
       console.warn(`[transcoder] Не удалось восстановить выбранный кадр ${video.id}:`, error);
@@ -379,18 +378,18 @@ export async function createVideoThumbnailCandidate(videoId: string, timestamp: 
   if (!video) throw new Error('Видео не найдено');
   const sourceUrl = String(video.original_video_url || video.video_url || '');
   if (!sourceUrl.startsWith('/uploads/')) throw new Error('Кадр можно извлечь только из локально загруженного исходника');
-  const inputPath = join(uploadsDir, basename(sourceUrl));
+  const inputPath = storage.localPathFromUrl('uploads',sourceUrl);
   if (!existsSync(inputPath)) throw new Error('Исходный файл не найден');
   const info = await probe(inputPath);
   const safeTime = Math.max(0, Math.min(Number(timestamp) || 0, Math.max(0, info.duration - 0.1)));
-  const videoDir = join(mediaDir, videoId);
+  const videoDir = storage.localPath('transcoded',videoId);
   const thumbsDir = join(videoDir, 'thumbs');
   mkdirSync(thumbsDir, { recursive: true });
   const id = uid();
   const fileName = `manual-${id}.jpg`;
   const outputPath = join(thumbsDir, fileName);
   await extractFrame(inputPath, outputPath, safeTime);
-  const url = `/media/${videoId}/thumbs/${fileName}`;
+  const url = storage.publicUrl('transcoded',videoId,'thumbs',fileName);
   db.prepare(`INSERT INTO video_thumbnail_candidates (id,video_id,time_seconds,url,kind,created_at) VALUES (?,?,?,?,?,?)`)
     .run(id, videoId, safeTime, url, 'manual', now());
   if (select) {
@@ -404,7 +403,7 @@ async function transcodeVariant(job: Job, inputPath: string, probeInfo: Probe, p
   if (isCancelRequested(job.id)) throw new JobCancelledError();
 
   const geometry = variantGeometry(probeInfo, preset);
-  const variantDir = join(mediaDir, job.video_id, `${geometry.quality}p`);
+  const variantDir = storage.localPath('transcoded',job.video_id,`${geometry.quality}p`);
   rmSync(variantDir, { recursive: true, force: true });
   mkdirSync(variantDir, { recursive: true });
   const playlist = join(variantDir, 'index.m3u8');
@@ -477,7 +476,7 @@ async function transcodeVariant(job: Job, inputPath: string, probeInfo: Probe, p
     ON CONFLICT(video_id,height) DO UPDATE SET width=excluded.width,bitrate=excluded.bitrate,url=excluded.url,codec=excluded.codec,created_at=excluded.created_at
   `).run(
     uid(), job.video_id, geometry.height, geometry.width, variantBandwidth(preset),
-    `/media/${job.video_id}/${geometry.quality}p/index.m3u8`, 'h264', now()
+    storage.publicUrl('transcoded',job.video_id,`${geometry.quality}p`,'index.m3u8'), 'h264', now()
   );
 
   addJobEvent(job.id, job.video_id, 'variant_complete', stage, Math.round(((index + 1) / total) * 100), `${geometry.quality}p готово · ${encoder.label}`);
@@ -500,7 +499,7 @@ async function processJob(job: Job, workerId: string) {
   if (!video) throw new Error('Видео для задания не найдено');
   const sourceUrl = String(video.original_video_url || video.video_url || '');
   if (!sourceUrl.startsWith('/uploads/')) throw new Error('Транскодер принимает только локально загруженные исходники');
-  const inputPath = join(uploadsDir, basename(sourceUrl));
+  const inputPath = storage.localPathFromUrl('uploads',sourceUrl);
   if (!existsSync(inputPath)) throw new Error('Исходный файл исчез из uploads');
   if (isCancelRequested(job.id)) throw new JobCancelledError();
 
@@ -513,7 +512,7 @@ async function processJob(job: Job, workerId: string) {
   db.prepare('UPDATE videos SET source_width=?,source_height=?,duration_seconds=?,updated_at=? WHERE id=?')
     .run(info.width, info.height, Math.round(info.duration), now(), video.id);
 
-  const videoDir = join(mediaDir, video.id);
+  const videoDir = storage.localPath('transcoded',video.id);
   rmSync(videoDir, { recursive: true, force: true });
   mkdirSync(videoDir, { recursive: true });
   db.prepare('DELETE FROM video_variants WHERE video_id=?').run(video.id);
@@ -549,7 +548,7 @@ async function processJob(job: Job, workerId: string) {
   if (isCancelRequested(job.id)) throw new JobCancelledError();
   updateJob(job.id, 'packaging', 98);
   createMaster(video.id, info, variants);
-  const masterUrl = `/media/${video.id}/master.m3u8`;
+  const masterUrl = storage.publicUrl('transcoded',video.id,'master.m3u8');
   const finished = now();
   const moderation = db.prepare('SELECT moderation_state FROM videos WHERE id=?').get(video.id) as any;
   const moderationState = String(moderation?.moderation_state || 'active');
