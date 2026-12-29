@@ -8,7 +8,7 @@ async function main(){
   if(action==='check' && area!==undefined)throw new Error('Usage: npm run storage:s3:check');
   if(action!=='check' && ((area!=='uploads'&&area!=='transcoded')||!key||offline!=='--offline'))
     throw new Error('Usage: npm run storage:s3:copy (or storage:s3:verify) -- <uploads|transcoded> <relative-key> --offline');
-  const transfer=createS3MediaTransfer(readS3Config(process.env));
+  const transfer=createS3MediaTransfer(readS3Config({S3_MEDIA_BUCKET:process.env.S3_MEDIA_BUCKET,S3_MEDIA_PREFIX:process.env.S3_MEDIA_PREFIX,S3_MEDIA_REGION:process.env.S3_MEDIA_REGION,S3_MEDIA_ENDPOINT:process.env.S3_MEDIA_ENDPOINT,S3_MEDIA_PROFILE:process.env.S3_MEDIA_PROFILE,AWS_CLI_PATH:process.env.AWS_CLI_PATH}));
   if(action==='check'){
     await transfer.check();
     console.log('S3 bucket is reachable with current credentials (HEAD only; object access and privacy not verified).');
