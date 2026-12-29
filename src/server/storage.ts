@@ -24,15 +24,22 @@ function prefixFor(area: PublicStorageArea) {
   if (!Object.hasOwn(PUBLIC_PREFIX,area)) throw new Error('Storage area is not public-addressable');
   return PUBLIC_PREFIX[area];
 }
-export function storagePublicUrl(area:PublicStorageArea,...segments:string[]) {
+function requirePublicKey(area:PublicStorageArea,segments:readonly string[]) {
   requireSegments(segments);
+  prefixFor(area);
+  if ((area==='uploads'||area==='bug-reports') && segments.length!==1 ||
+      area==='profile-media' && segments.length!==2 || area==='transcoded' && segments.length<2)
+    throw new Error('Invalid public storage key');
+}
+export function storagePublicUrl(area:PublicStorageArea,...segments:string[]) {
+  requirePublicKey(area,segments);
   return prefixFor(area)+'/'+segments.join('/');
 }
 export function storageKeyFromUrl(area:PublicStorageArea,url:string):string[] {
   const prefix=prefixFor(area)+'/';
   if (!url.startsWith(prefix)) throw new Error('Unexpected storage URL');
   const segments=url.slice(prefix.length).split('/');
-  requireSegments(segments);
+  requirePublicKey(area,segments);
   return segments;
 }
 export function readStorageConfig(env:{MEDIA_STORAGE_ROOT?:string;MEDIA_STORAGE_DRIVER?:string}={}) {
@@ -59,13 +66,14 @@ function directory(path:string,create:boolean) {
  * of disk location. Local working paths are intentionally a separate capability
  * needed by Multer, chunk appends, Express static and FFmpeg. */
 export interface StorageAdapter {
-  readonly driver:'local';
+  readonly driver:string;
   publicUrl(area:PublicStorageArea,...segments:string[]):string;
   write(area:StorageArea,segments:readonly string[],data:Uint8Array,exclusive?:boolean):Promise<void>;
   remove(area:StorageArea,segments:readonly string[]):Promise<void>;
   move(from:StorageArea,source:readonly string[],to:StorageArea,destination:readonly string[]):Promise<void>;
 }
 export interface LocalStorageAdapter extends StorageAdapter {
+  readonly driver:'local';
   readonly root:string;
   directory(area:StorageArea):string;
   localPath(area:StorageArea,...segments:string[]):string;
@@ -85,6 +93,7 @@ export function createLocalStorage(config:StorageConfig):LocalStorageAdapter {
 
   function areaDirectory(area:StorageArea) {
     requireArea(area);
+    directory(root,false);
     const path=join(root,area);
     directory(path,false);
     return path;
@@ -115,6 +124,7 @@ export function createLocalStorage(config:StorageConfig):LocalStorageAdapter {
     async remove(area,segments){await rm(localPath(area,...segments),{force:true});},
     async move(from,source,to,destination){
       const src=localPath(from,...source),dst=localPath(to,...destination);
+      if(!lstatSync(src).isFile()) throw new Error('Storage move requires a regular file');
       if(entry(dst)) throw new Error('Storage destination already exists');
       await rename(src,dst);
     }
