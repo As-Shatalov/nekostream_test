@@ -3,9 +3,9 @@ import type { NextFunction, Request, Response } from 'express';
 import { jwtVerify, SignJWT } from 'jose';
 import { accounts, now, uid, publicUser } from './db.ts';
 import { createAccountService } from './modules/auth/service.ts';
+import { resolveJwtSecret } from './jwt-secret.ts';
 
 export const accountService = createAccountService({accounts,now,uid});
-import { resolveJwtSecret } from './jwt-secret.ts';
 
 const { key: secret, ephemeral } = resolveJwtSecret();
 if (ephemeral) {
