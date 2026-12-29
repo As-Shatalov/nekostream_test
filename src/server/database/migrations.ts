@@ -10,74 +10,74 @@ export function initializeSchema(db:DatabaseSync) {
   db.exec('BEGIN IMMEDIATE');
   try {
     db.exec(schema);
-function columnExists(table: string, column: string) {
-  const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
-  return rows.some(row => row.name === column);
-}
+    function columnExists(table: string, column: string) {
+      const rows = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>;
+      return rows.some(row => row.name === column);
+    }
 
-function addColumn(table: string, definition: string) {
-  const column = definition.trim().split(/\s+/)[0];
-  if (!columnExists(table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
-}
+    function addColumn(table: string, definition: string) {
+      const column = definition.trim().split(/\s+/)[0];
+      if (!columnExists(table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
+    }
 
-// Only databases lacking the credit flag need the old five-second backfill.
-const needsLegacyViewCredit = !columnExists('video_views','counted');
+    // Only databases lacking the credit flag need the old five-second backfill.
+    const needsLegacyViewCredit = !columnExists('video_views','counted');
 
-// Additive migrations keep databases created by v1/v2 working.
-addColumn('videos', "original_video_url TEXT NOT NULL DEFAULT ''");
-addColumn('videos', "hls_master_url TEXT NOT NULL DEFAULT ''");
-addColumn('videos', "processing_progress INTEGER NOT NULL DEFAULT 100");
-addColumn('videos', "processing_stage TEXT NOT NULL DEFAULT 'ready'");
-addColumn('videos', "processing_error TEXT");
-addColumn('videos', "source_width INTEGER");
-addColumn('videos', "source_height INTEGER");
-addColumn('videos', "updated_at TEXT");
-addColumn('videos', "moderation_state TEXT NOT NULL DEFAULT 'active'");
-addColumn('videos', "moderation_reason TEXT NOT NULL DEFAULT ''");
-addColumn('videos', "moderated_by TEXT");
-addColumn('videos', "moderated_at TEXT");
-addColumn('videos', "pre_moderation_status TEXT NOT NULL DEFAULT ''");
-addColumn('videos', "pre_moderation_visibility TEXT NOT NULL DEFAULT ''");
-addColumn('videos', "thumbnail_source TEXT NOT NULL DEFAULT 'auto'");
-addColumn('videos', 'thumbnail_time_seconds REAL');
-addColumn('processing_jobs', "encoder_name TEXT NOT NULL DEFAULT ''");
-addColumn('processing_jobs', "encoder_kind TEXT NOT NULL DEFAULT ''");
-addColumn('processing_jobs', "fallback_used INTEGER NOT NULL DEFAULT 0");
-addColumn('processing_jobs', "cancel_requested INTEGER NOT NULL DEFAULT 0");
-addColumn('processing_jobs', "technical_error TEXT NOT NULL DEFAULT ''");
-addColumn('notifications', 'actor_id TEXT');
-addColumn('notifications', 'target_type TEXT');
-addColumn('notifications', 'target_id TEXT');
-addColumn('notifications', "context_json TEXT NOT NULL DEFAULT '{}'");
-addColumn('bug_reports', "client_context TEXT NOT NULL DEFAULT '{}'");
-addColumn('bug_reports', "screenshot_url TEXT NOT NULL DEFAULT ''");
-addColumn('bug_reports', "console_log TEXT NOT NULL DEFAULT ''");
-addColumn('bug_reports', "app_version TEXT NOT NULL DEFAULT ''");
-addColumn('bug_reports', "fixed_in_version TEXT NOT NULL DEFAULT ''");
-addColumn('bug_reports', "linked_commit TEXT NOT NULL DEFAULT ''");
-addColumn('users', "comment_name_mode TEXT NOT NULL DEFAULT 'display_name'");
-addColumn('comments', "dislikes INTEGER NOT NULL DEFAULT 0");
+    // Additive migrations keep databases created by v1/v2 working.
+    addColumn('videos', "original_video_url TEXT NOT NULL DEFAULT ''");
+    addColumn('videos', "hls_master_url TEXT NOT NULL DEFAULT ''");
+    addColumn('videos', "processing_progress INTEGER NOT NULL DEFAULT 100");
+    addColumn('videos', "processing_stage TEXT NOT NULL DEFAULT 'ready'");
+    addColumn('videos', "processing_error TEXT");
+    addColumn('videos', "source_width INTEGER");
+    addColumn('videos', "source_height INTEGER");
+    addColumn('videos', "updated_at TEXT");
+    addColumn('videos', "moderation_state TEXT NOT NULL DEFAULT 'active'");
+    addColumn('videos', "moderation_reason TEXT NOT NULL DEFAULT ''");
+    addColumn('videos', "moderated_by TEXT");
+    addColumn('videos', "moderated_at TEXT");
+    addColumn('videos', "pre_moderation_status TEXT NOT NULL DEFAULT ''");
+    addColumn('videos', "pre_moderation_visibility TEXT NOT NULL DEFAULT ''");
+    addColumn('videos', "thumbnail_source TEXT NOT NULL DEFAULT 'auto'");
+    addColumn('videos', 'thumbnail_time_seconds REAL');
+    addColumn('processing_jobs', "encoder_name TEXT NOT NULL DEFAULT ''");
+    addColumn('processing_jobs', "encoder_kind TEXT NOT NULL DEFAULT ''");
+    addColumn('processing_jobs', "fallback_used INTEGER NOT NULL DEFAULT 0");
+    addColumn('processing_jobs', "cancel_requested INTEGER NOT NULL DEFAULT 0");
+    addColumn('processing_jobs', "technical_error TEXT NOT NULL DEFAULT ''");
+    addColumn('notifications', 'actor_id TEXT');
+    addColumn('notifications', 'target_type TEXT');
+    addColumn('notifications', 'target_id TEXT');
+    addColumn('notifications', "context_json TEXT NOT NULL DEFAULT '{}'");
+    addColumn('bug_reports', "client_context TEXT NOT NULL DEFAULT '{}'");
+    addColumn('bug_reports', "screenshot_url TEXT NOT NULL DEFAULT ''");
+    addColumn('bug_reports', "console_log TEXT NOT NULL DEFAULT ''");
+    addColumn('bug_reports', "app_version TEXT NOT NULL DEFAULT ''");
+    addColumn('bug_reports', "fixed_in_version TEXT NOT NULL DEFAULT ''");
+    addColumn('bug_reports', "linked_commit TEXT NOT NULL DEFAULT ''");
+    addColumn('users', "comment_name_mode TEXT NOT NULL DEFAULT 'display_name'");
+    addColumn('comments', "dislikes INTEGER NOT NULL DEFAULT 0");
 
-addColumn('video_views', "viewer_key TEXT NOT NULL DEFAULT ''");
-addColumn('video_views', "current_position REAL NOT NULL DEFAULT 0");
-addColumn('video_views', "counted INTEGER NOT NULL DEFAULT 0");
-addColumn('video_views', 'counted_at TEXT');
-addColumn('video_views', "last_seen_at TEXT NOT NULL DEFAULT ''");
+    addColumn('video_views', "viewer_key TEXT NOT NULL DEFAULT ''");
+    addColumn('video_views', "current_position REAL NOT NULL DEFAULT 0");
+    addColumn('video_views', "counted INTEGER NOT NULL DEFAULT 0");
+    addColumn('video_views', 'counted_at TEXT');
+    addColumn('video_views', "last_seen_at TEXT NOT NULL DEFAULT ''");
 
-// Idempotent regionalization scaffold; legacy rows remain on their real current storage.
-ensureRegionSchema(db);
-ensureNodeRegistrySchema(db);
-ensurePhoneRegionSchema(db);
+    // Idempotent regionalization scaffold; legacy rows remain on their real current storage.
+    ensureRegionSchema(db);
+    ensureNodeRegistrySchema(db);
+    ensurePhoneRegionSchema(db);
     // Older databases may not have viewer_key/counted_at until the additions above.
     db.exec('CREATE INDEX IF NOT EXISTS idx_views_video_viewer ON video_views(video_id, viewer_key, counted_at DESC)');
-// Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
-// Mark them as credited so an old session cannot be credited a second time after upgrading.
-if (needsLegacyViewCredit) db.exec(`
-  UPDATE video_views
-  SET counted=1, counted_at=COALESCE(counted_at,created_at)
-  WHERE watch_seconds >= 5
-`);
-db.exec(`UPDATE video_views SET last_seen_at=created_at WHERE last_seen_at=''`);
+    // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
+    // Mark them as credited so an old session cannot be credited a second time after upgrading.
+    if (needsLegacyViewCredit) db.exec(`
+      UPDATE video_views
+      SET counted=1, counted_at=COALESCE(counted_at,created_at)
+      WHERE watch_seconds >= 5
+    `);
+    db.exec(`UPDATE video_views SET last_seen_at=created_at WHERE last_seen_at=''`);
     db.exec('COMMIT');
   } catch(error) {
     db.exec('ROLLBACK');
