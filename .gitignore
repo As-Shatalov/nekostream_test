@@ -25,3 +25,6 @@ data_*/
 Thumbs.db
 data/transcoded/*
 data/bug-reports/*
+
+# Private backup bundles
+/backups/
