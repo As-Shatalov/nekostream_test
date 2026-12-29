@@ -37,6 +37,7 @@ JWT_SECRET и PHONE_HASH_SECRET должны различаться; ключ т
 | `npm run test:backup` | Резервное копирование |
 | `npm run test:nodes` | Реестр серверов |
 | `npm run test:storage` | Локальный адаптер хранилища |
+| `npm run test:s3` | S3-команды (подменённый исполнитель) |
 
 ## Резервное копирование
 
@@ -54,6 +55,20 @@ npm run backup:restore -- ./backups/neko-001 ./data_restored_001
 ## Хранилище медиа
 
 По умолчанию MEDIA_STORAGE_DRIVER=local, MEDIA_STORAGE_ROOT=./data. Перед сменой корня останови сервер и обработчики, сохрани резервную копию и перенеси все пять каталогов. Диагностика: `npm run storage:doctor`. DATABASE_FILE независим от медиакорня. [Инструкция](STORAGE.md).
+
+## S3-совместимое хранилище
+
+Нужен AWS CLI v2 и отдельный закрытый бакет. Копирование не меняет живое хранилище. Перед copy/verify остановить все пишущие процессы. [Настройка и ограничения](S3_STORAGE.md).
+
+```powershell
+aws --version
+aws configure --profile neko-media
+npm run storage:s3:check
+npm run storage:s3:copy -- uploads example.mp4 --offline
+npm run storage:s3:verify -- uploads example.mp4 --offline
+```
+
+Подставь существующее имя файла. Копии могут быть приватными; не используй публичный бакет. Ключи не сохранять в Git.
 
 ## Региональные настройки
 
