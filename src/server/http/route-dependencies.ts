@@ -26,4 +26,14 @@ export type RouteDependencies = {
   audit: (actorId:string,action:string,targetType:string,targetId:string,metadata?:unknown)=>void;
   hydrateVideo: (video:any)=>any;
   hydrateVideos: (rows:any[])=>any[];
+  storage: import('../storage.ts').LocalStorageAdapter;
+  uploadLimit: RequestHandler;
+  uploadChunkLimit: RequestHandler;
+  bugReportLimit: RequestHandler;
+  setVideoTags: typeof import('../db.ts').setVideoTags;
+  slugify: typeof import('../db.ts').slugify;
+  createVideoThumbnailCandidate: typeof import('../transcoder.ts').createVideoThumbnailCandidate;
+  getTranscoderRuntimeInfo: typeof import('../transcoder.ts').getTranscoderRuntimeInfo;
+  requestTranscodeCancel: typeof import('../transcoder.ts').requestTranscodeCancel;
+  appVersion: string;
 };
