@@ -11,7 +11,7 @@
     "dev:api": "tsx watch src/server/index.ts",
     "dev:web": "vite --host 0.0.0.0 --port 5173 --strictPort",
     "build": "tsc --noEmit && vite build",
-    "test": "tsx --test tests/security-jwt.test.ts tests/playlist-access.test.ts tests/file-signatures.test.ts tests/upload-chunks.test.ts tests/regions.test.ts tests/phone-identity.test.ts tests/region-router.test.ts tests/video-playback-access.test.ts tests/region-service.test.ts tests/offline-backup.test.ts tests/region-node-registry.test.ts tests/storage.test.ts",
+    "test": "tsx --test tests/security-jwt.test.ts tests/playlist-access.test.ts tests/file-signatures.test.ts tests/upload-chunks.test.ts tests/regions.test.ts tests/phone-identity.test.ts tests/region-router.test.ts tests/video-playback-access.test.ts tests/region-service.test.ts tests/offline-backup.test.ts tests/region-node-registry.test.ts tests/storage.test.ts tests/s3-media-transfer.test.ts",
     "test:regions": "tsx --test tests/regions.test.ts tests/phone-identity.test.ts tests/region-router.test.ts tests/video-playback-access.test.ts tests/region-service.test.ts tests/region-node-registry.test.ts",
     "test:phone": "tsx --test tests/phone-identity.test.ts",
     "test:uploads": "tsx --test tests/file-signatures.test.ts tests/upload-chunks.test.ts",
@@ -26,7 +26,11 @@
     "test:backup": "tsx --test tests/offline-backup.test.ts",
     "test:nodes": "tsx --test tests/region-node-registry.test.ts",
     "storage:doctor": "tsx scripts/storage-doctor.ts",
-    "test:storage": "tsx --test tests/storage.test.ts"
+    "test:storage": "tsx --test tests/storage.test.ts",
+    "storage:s3:check": "tsx scripts/s3-media.ts check",
+    "storage:s3:copy": "tsx scripts/s3-media.ts copy",
+    "storage:s3:verify": "tsx scripts/s3-media.ts verify",
+    "test:s3": "tsx --test tests/s3-media-transfer.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
