@@ -28,7 +28,7 @@ const allowedOrigins = new Set(
 const allowLanOriginsInDev =
   env.DEV_ALLOW_LAN_ORIGINS !== 'false' &&
   env.NODE_ENV !== 'production';
-return {port:Number(env.PORT || 4000), discoveryConfig, discoveryPredicate, localNodeId, playbackConfig, serviceConfig, allowedOrigins, allowLanOriginsInDev};
+return {port:readServerPort(env), discoveryConfig, discoveryPredicate, localNodeId, playbackConfig, serviceConfig, allowedOrigins, allowLanOriginsInDev};
 }
 export function readServerPort(env:NodeJS.ProcessEnv=process.env) {
   return Number(env.PORT || 4000);
