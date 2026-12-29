@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { api } from './api.ts';
+import RegionalNodeRegistry from './RegionalNodeRegistry.tsx';
 
 type RegionCode = 'GLOBAL' | 'EU' | 'RU' | 'OTHER';
 type ServiceMode = 'active' | 'read_only' | 'disabled';
@@ -173,6 +174,7 @@ export default function RegionalAdministration() {
     <p><strong>Управление обслуживанием:</strong> {discovery?.service ? 'включено' : 'выключено'} · регион экземпляра: {discovery?.region ?? '—'} · действующий режим: {discovery?.effectiveMode ?? '—'}. GLOBAL наследуется всеми регионами. Вход и административный API сохраняются для восстановления; обычные запросы администратора тоже ограничиваются.</p>
     <p>Рекомендации используют регион подтверждённого аккаунта. Регион выдачи задаётся на сервере отдельно, не по телефону.</p>
     {error && <p className="danger">{error}</p>}
+    <RegionalNodeRegistry />
     {regions.map(region => <RegionPolicyEditor key={region.code} region={region} serviceEnabled={!!discovery?.service} onSaved={loadRegions} />)}
     <section className="panel">
       <h3>Правила для конкретного видео</h3>
