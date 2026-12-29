@@ -20,6 +20,9 @@ function addColumn(table: string, definition: string) {
   if (!columnExists(table, column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${definition}`);
 }
 
+// Only databases lacking the credit flag need the old five-second backfill.
+const needsLegacyViewCredit = !columnExists('video_views','counted');
+
 // Additive migrations keep databases created by v1/v2 working.
 addColumn('videos', "original_video_url TEXT NOT NULL DEFAULT ''");
 addColumn('videos', "hls_master_url TEXT NOT NULL DEFAULT ''");
@@ -69,19 +72,12 @@ ensurePhoneRegionSchema(db);
     db.exec('CREATE INDEX IF NOT EXISTS idx_views_video_viewer ON video_views(video_id, viewer_key, counted_at DESC)');
 // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
 // Mark them as credited so an old session cannot be credited a second time after upgrading.
-db.exec(`
+if (needsLegacyViewCredit) db.exec(`
   UPDATE video_views
-  SET
-    counted = CASE WHEN watch_seconds >= 5 THEN 1 ELSE counted END,
-    counted_at = CASE
-      WHEN watch_seconds >= 5 AND counted_at IS NULL THEN created_at
-      ELSE counted_at
-    END,
-    last_seen_at = CASE
-      WHEN last_seen_at = '' THEN created_at
-      ELSE last_seen_at
-    END
+  SET counted=1, counted_at=COALESCE(counted_at,created_at)
+  WHERE watch_seconds >= 5
 `);
+db.exec(`UPDATE video_views SET last_seen_at=created_at WHERE last_seen_at=''`);
     db.exec('COMMIT');
   } catch(error) {
     db.exec('ROLLBACK');
