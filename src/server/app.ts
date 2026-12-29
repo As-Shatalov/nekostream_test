@@ -5,7 +5,7 @@ import { createRateLimits } from './http/limits.ts';
 import { createOriginGuard } from './http/origin-guard.ts';
 import { registerBaseMiddleware, registerMediaMiddleware, registerSpaAndErrorMiddleware } from './http/middleware.ts';
 import { db, getVideoTags, notify, now, publicUser, setVideoTags, slugify, uid } from './db.ts';
-import { optionalUser, requireAuth, requireRole, setAuthCookie, signUser } from './auth.ts';
+import { accountService, optionalUser, requireAuth, requireRole, setAuthCookie, signUser } from './auth.ts';
 import { createVideoThumbnailCandidate, getTranscoderRuntimeInfo, requestTranscodeCancel } from './transcoder.ts';
 import { createPhoneRegionService } from './phone-identity.ts';
 import { createTwilioPhoneProvider } from './phone-provider.ts';
@@ -63,7 +63,7 @@ function hydrateVideos(rows: any[]) {
 
 registerMetaRoutes(app, { db,serviceConfig,appVersion:APP_VERSION });
 
-registerAuthRoutes(app, { db, now, uid, publicUser, optionalUser, signUser, setAuthCookie, authLimit });
+registerAuthRoutes(app, { accountService, optionalUser, signUser, setAuthCookie, authLimit });
 
 registerIdentityRoutes(app, { db, phoneRegionService, requireAuth, phoneSmsLimit, writeLimit });
 

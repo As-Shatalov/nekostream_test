@@ -1,3 +1,4 @@
+import { createAccountRepository } from './modules/auth/repository.ts';
 import { openDatabase } from './database/connection.ts';
 import { initializeSchema } from './database/migrations.ts';
 import { createTagRepository } from './database/tags.ts';
@@ -9,6 +10,7 @@ export { publicUser } from './database/users.ts';
 
 // Compatibility facade: existing scripts, auth, workers and routes share one connection.
 export const db = openDatabase();
+export const accounts = createAccountRepository(db);
 const tags = createTagRepository(db);
 export const { ensureTag, setVideoTags, getVideoTags } = tags;
 export const { notify } = createNotificationRepository(db);

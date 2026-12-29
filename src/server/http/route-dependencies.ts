@@ -16,6 +16,7 @@ export type RouteDependencies = {
   setAuthCookie: typeof import('../auth.ts').setAuthCookie;
   writeLimit: RequestHandler;
   authLimit: RequestHandler;
+  accountService: ReturnType<typeof import('../modules/auth/service.ts').createAccountService>;
   phoneSmsLimit: RequestHandler;
   phoneRegionService: ReturnType<typeof import('../phone-identity.ts').createPhoneRegionService>;
   discoveryConfig: import('../region-router.ts').DiscoveryConfig;
