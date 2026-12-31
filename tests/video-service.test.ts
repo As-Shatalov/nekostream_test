@@ -197,3 +197,28 @@ test('HTTP endpoints preserve route precedence, response shapes and private no-s
     assert.equal((await call('/api/videos/regional','owner')).status,404);
   }finally{await new Promise<void>(ok=>server.close(()=>ok()));db.close();}
 });
+
+test('tag hydration performs one batch query for a full feed and none for an empty feed',async()=>{
+  const {db,tags}=fixture();
+  try{
+    for(let i=0;i<80;i++){addVideo(db,'batch-'+i,{age:i+1});tags.setVideoTags('batch-'+i,['pixel'],'user');}
+    let queries=0;
+    const observed=new Proxy(db,{
+      get(target,key){
+        if(key==='prepare')return (sql:string)=>{
+          if(sql.includes('SELECT vt.video_id,t.id,t.name,t.slug,vt.source'))queries++;
+          return target.prepare(sql);
+        };
+        const value=Reflect.get(target,key,target);
+        return typeof value==='function'?value.bind(target):value;
+      }
+    });
+    const repo=createVideoRepository(observed,discovery,playback);
+    const feed=await repo.feed(filters);
+    assert.equal(feed.length,80);
+    assert.ok(feed.every(video=>video.tags.length===1));
+    assert.equal(queries,1);
+    assert.deepEqual(await repo.feed({...filters,category:'missing'}),[]);
+    assert.equal(queries,1);
+  }finally{db.close();}
+});
