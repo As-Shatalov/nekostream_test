@@ -4,6 +4,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
 import express, { type RequestHandler } from 'express';
+import { createViewRepository } from '../src/server/modules/views/repository.ts';
+import { createViewService } from '../src/server/modules/views/service.ts';
 import { registerViewsRoutes } from '../src/server/modules/views/routes.ts';
 import { registerCommentsRoutes } from '../src/server/modules/comments/routes.ts';
 import { registerRegionalAdminRoutes } from '../src/server/modules/regional-admin/routes.ts';
@@ -38,12 +40,12 @@ async function withHttp(app:ReturnType<typeof express>,fn:(call:(path:string,met
 
 test('extracted view route preserves threshold, history and viewer deduplication',async()=>{
   const db=new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE videos(id TEXT PRIMARY KEY,creator_id TEXT,duration_seconds INTEGER,views INTEGER);
-    INSERT INTO videos VALUES ('v','owner',4,0);
+  db.exec(`CREATE TABLE videos(id TEXT PRIMARY KEY,creator_id TEXT,duration_seconds INTEGER,views INTEGER,status TEXT,visibility TEXT);
+    INSERT INTO videos VALUES ('v','owner',4,0,'published','public');
     CREATE TABLE video_views(id TEXT PRIMARY KEY,video_id TEXT,user_id TEXT,session_id TEXT,viewer_key TEXT,watch_seconds INTEGER,current_position REAL,completion REAL,counted INTEGER,counted_at TEXT,last_seen_at TEXT,created_at TEXT);
     CREATE TABLE history(user_id TEXT,video_id TEXT,progress_seconds INTEGER,last_watched_at TEXT,PRIMARY KEY(user_id,video_id));`);
   const app=express();app.use(express.json());
-  registerViewsRoutes(app,{db,now,uid,optionalUser,writeLimit:pass});
+  registerViewsRoutes(app,{viewService:createViewService({views:createViewRepository(db,{enabled:false,region:'GLOBAL',playbackEnabled:false}),uid}),optionalUser,writeLimit:pass});
   try{
     await withHttp(app,async call=>{
       const threshold=Math.ceil(thresholdForVideo(4));
