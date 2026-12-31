@@ -12,6 +12,8 @@ import { createTwilioPhoneProvider } from './phone-provider.ts';
 
 import { registerAuthRoutes } from './modules/auth/routes.ts';
 import { registerIdentityRoutes } from './modules/identity/routes.ts';
+import { createVideoRepository } from './modules/videos/repository.ts';
+import { createVideoService } from './modules/videos/service.ts';
 import { registerVideosRoutes } from './modules/videos/routes.ts';
 import { registerViewsRoutes } from './modules/views/routes.ts';
 import { registerSocialRoutes } from './modules/social/routes.ts';
@@ -69,7 +71,8 @@ registerAuthRoutes(app, { accountService, optionalUser, signUser, setAuthCookie,
 
 registerIdentityRoutes(app, { db, phoneRegionService, requireAuth, phoneSmsLimit, writeLimit });
 
-registerVideosRoutes(app, { db, optionalUser, discoveryConfig, discoveryPredicate, playbackConfig, hydrateVideo, hydrateVideos });
+const videoService=createVideoService({videos:createVideoRepository(db,discoveryConfig,playbackConfig)});
+registerVideosRoutes(app, { videoService, optionalUser });
 
 registerViewsRoutes(app, { db, optionalUser, now, uid, writeLimit });
 
