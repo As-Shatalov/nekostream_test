@@ -3,6 +3,7 @@ import { VIEW_COUNT_AFTER_SECONDS, VIEW_DEDUPE_MINUTES, thresholdForVideo } from
 
 export function createAnalyticsService(analytics:AnalyticsRepository) {
   return {
+    channel(ownerId:string){return analytics.channel(ownerId);},
     read(videoId:string,ownerId:string){
       const snapshot=analytics.read(videoId,ownerId);
       if(!snapshot)return null;
