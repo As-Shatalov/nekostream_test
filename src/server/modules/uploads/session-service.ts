@@ -3,7 +3,7 @@ import {cleanText} from '../../text.ts';
 import type {LocalStorageAdapter} from '../../storage.ts';
 import {looksLikeImage} from '../../file-signatures.ts';
 import {withUploadSessionLock} from '../../upload-session-lock.ts';
-import {storeUploadChunk,ChunkUploadError} from '../../upload-chunks.ts';
+import {storeUploadChunk} from '../../upload-chunks.ts';
 import {parseTags} from '../studio/shared.ts';
 import {UPLOAD_CHUNK_BYTES,UPLOAD_SESSION_TTL_MS,safeVideoExtensionFromMetadata} from './config.ts';
 import {UploadSessionError,type UploadSessionRepository,type UploadSession,type UploadCreate,type UploadMetadata} from './session-types.ts';
@@ -15,7 +15,10 @@ export function createUploadSessionService({sessions,storage,now,uid,assertCateg
   const path=(name:string)=>storage.localPath('upload-sessions',name);
   const remove=async(name:string)=>{if(name)await storage.remove('upload-sessions',[name]);};
   const bestEffortRemove=async(name:string)=>{try{await remove(name);}catch(error){console.error('[upload] Не удалось удалить временный файл:',error);}};
-  const normalize=(data:UploadMetadata):UploadMetadata=>({title:cleanText(data.title,140),description:cleanText(data.description),category:assertCategory(data.category),visibility:data.visibility,tags:parseTags(data.tags)});
+  const validate=<T>(work:()=>T):T=>{
+    try{return work();}catch(error){throw new UploadSessionError(400,error instanceof Error?error.message:'Некорректные данные загрузки');}
+  };
+  const normalize=(data:UploadMetadata):UploadMetadata=>({title:cleanText(data.title,140),description:cleanText(data.description),category:validate(()=>assertCategory(data.category)),visibility:data.visibility,tags:parseTags(data.tags)});
   // Call only inside the same session lock used by storeUploadChunk.
   function readLocked(id:string,userId:string){
     const row=sessions.find(id,userId);
@@ -55,7 +58,7 @@ export function createUploadSessionService({sessions,storage,now,uid,assertCateg
     async create(userId:string,data:UploadCreate){
       return withUploadSessionLock('upload-owner:'+userId,async()=>{
         if(sessions.activeCount(userId)>=3)throw new UploadSessionError(429,'У вас уже 3 незавершённые загрузки. Завершите или отмените одну из них.');
-        safeVideoExtensionFromMetadata(data.fileName,data.mimeType);
+        validate(()=>safeVideoExtensionFromMetadata(data.fileName,data.mimeType));
         const metadata=normalize(data),id=uid(),name=id+'.part',stamp=now();
         const row:UploadSession={id,user_id:userId,file_name:cleanText(data.fileName,255),file_size:data.fileSize,mime_type:data.mimeType,temp_name:name,thumbnail_temp_name:'',received_bytes:0,title:metadata.title,description:metadata.description,category:metadata.category,visibility:metadata.visibility,tags:JSON.stringify(metadata.tags),status:'uploading',video_id:null,error:null,created_at:stamp,updated_at:stamp};
         await storage.write('upload-sessions',[name],Buffer.alloc(0),true);
