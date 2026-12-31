@@ -16,6 +16,8 @@ import { createVideoRepository } from './modules/videos/repository.ts';
 import { createVideoService } from './modules/videos/service.ts';
 import { registerVideosRoutes } from './modules/videos/routes.ts';
 import { createViewRepository } from './modules/views/repository.ts';
+import { createAnalyticsRepository } from './modules/views/analytics-repository.ts';
+import { createAnalyticsService } from './modules/views/analytics-service.ts';
 import { createViewService } from './modules/views/service.ts';
 import { registerViewsRoutes } from './modules/views/routes.ts';
 import { registerSocialRoutes } from './modules/social/routes.ts';
@@ -96,7 +98,8 @@ registerStreamsRoutes(app, { db, requireAuth, writeLimit, now, uid });
 
 const {startCleanup: startUploadCleanup} = registerUploadsRoutes(app, { db,requireAuth,writeLimit,uploadLimit,uploadChunkLimit,storage,now,uid,notify,setVideoTags });
 
-registerStudioRoutes(app, { db,requireAuth,writeLimit,uploadLimit,storage,now,uid,notify,hydrateVideo,setVideoTags,createVideoThumbnailCandidate,getTranscoderRuntimeInfo,requestTranscodeCancel });
+const analyticsService=createAnalyticsService(createAnalyticsRepository(db));
+registerStudioRoutes(app, { analyticsService, db,requireAuth,writeLimit,uploadLimit,storage,now,uid,notify,hydrateVideo,setVideoTags,createVideoThumbnailCandidate,getTranscoderRuntimeInfo,requestTranscodeCancel });
 
 registerBugsRoutes(app, { db,requireAuth,bugReportLimit,storage,now,uid,notify,appVersion:APP_VERSION });
 
