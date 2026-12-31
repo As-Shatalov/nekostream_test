@@ -5,10 +5,9 @@ import { z } from 'zod';
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { videoSelect } from '../../http/video-query.ts';
 import { parseTags, createStudioHelpers } from '../studio/shared.ts';
-import { VIEW_COUNT_AFTER_SECONDS, VIEW_DEDUPE_MINUTES, thresholdForVideo } from '../views/metrics.ts';
 
-export function registerStudioRoutes(app:Express,deps:Pick<RouteDependencies,'db'|'requireAuth'|'writeLimit'|'uploadLimit'|'storage'|'now'|'uid'|'notify'|'hydrateVideo'|'setVideoTags'|'createVideoThumbnailCandidate'|'getTranscoderRuntimeInfo'|'requestTranscodeCancel'>) {
-const {db,requireAuth,writeLimit,uploadLimit,storage,now,uid,notify,hydrateVideo,setVideoTags,createVideoThumbnailCandidate,getTranscoderRuntimeInfo,requestTranscodeCancel}=deps;
+export function registerStudioRoutes(app:Express,deps:Pick<RouteDependencies,'db'|'requireAuth'|'writeLimit'|'uploadLimit'|'storage'|'now'|'uid'|'notify'|'hydrateVideo'|'setVideoTags'|'createVideoThumbnailCandidate'|'getTranscoderRuntimeInfo'|'requestTranscodeCancel'|'analyticsService'>) {
+const {db,requireAuth,writeLimit,uploadLimit,storage,now,uid,notify,hydrateVideo,setVideoTags,createVideoThumbnailCandidate,getTranscoderRuntimeInfo,requestTranscodeCancel,analyticsService}=deps;
 const {assertCategory,queueQuota}=createStudioHelpers({db});
 function studioJob(videoId: string) {
   const job = db.prepare(`SELECT id,status,stage,progress,error,technical_error,encoder_name,encoder_kind,fallback_used,cancel_requested,attempts,queued_at,started_at,completed_at FROM processing_jobs WHERE video_id=?`).get(videoId) as any;
@@ -188,66 +187,11 @@ app.get('/api/studio/analytics', requireAuth, (req, res) => {
   res.json({ totals: { ...(totals as any), ...(watch as any), followers }, queue });
 });
 
-app.get('/api/studio/videos/:id/analytics', requireAuth, (req, res) => {
-  const user = (req as any).user;
-  const video = db.prepare(`
-    SELECT
-      id,title,thumbnail_url,category,status,visibility,duration_seconds,
-      views,likes,dislikes,favorites_count,comments_count,published_at,created_at
-    FROM videos
-    WHERE id=? AND creator_id=?
-  `).get(routeParam(req, 'id'), user.id) as any;
-
-  if (!video) return res.status(404).json({ error: 'Видео не найдено или принадлежит другому автору' });
-
-  const sessions = db.prepare(`
-    SELECT
-      COUNT(*) AS sessions,
-      COUNT(DISTINCT CASE WHEN counted=1 THEN viewer_key END) AS credited_viewers,
-      COALESCE(SUM(watch_seconds),0) AS watch_seconds,
-      COALESCE(AVG(watch_seconds),0) AS avg_watch_seconds,
-      COALESCE(AVG(completion),0) AS avg_completion,
-      COALESCE(MAX(watch_seconds),0) AS max_watch_seconds
-    FROM video_views
-    WHERE video_id=?
-  `).get(video.id) as any;
-
-  const daily = db.prepare(`
-    SELECT
-      substr(COALESCE(counted_at,created_at),1,10) AS day,
-      SUM(CASE WHEN counted=1 THEN 1 ELSE 0 END) AS views,
-      COUNT(DISTINCT CASE WHEN counted=1 THEN viewer_key END) AS viewers,
-      COALESCE(SUM(watch_seconds),0) AS watch_seconds
-    FROM video_views
-    WHERE
-      video_id=?
-      AND datetime(COALESCE(counted_at,created_at)) >= datetime('now','-6 days')
-    GROUP BY day
-    ORDER BY day ASC
-  `).all(video.id);
-
-  res.json({
-    video,
-    summary: {
-      public_views: Number(video.views || 0),
-      credited_viewers: Number(sessions.credited_viewers || 0),
-      sessions: Number(sessions.sessions || 0),
-      watch_seconds: Number(sessions.watch_seconds || 0),
-      avg_watch_seconds: Number(sessions.avg_watch_seconds || 0),
-      avg_completion: Number(sessions.avg_completion || 0),
-      max_watch_seconds: Number(sessions.max_watch_seconds || 0),
-      likes: Number(video.likes || 0),
-      dislikes: Number(video.dislikes || 0),
-      favorites: Number(video.favorites_count || 0),
-      comments: Number(video.comments_count || 0)
-    },
-    daily,
-    viewRule: {
-      countAfterSeconds: thresholdForVideo(Number(video.duration_seconds || 0)),
-      dedupeMinutes: VIEW_DEDUPE_MINUTES,
-      shortVideoRule: `Если ролик короче ${VIEW_COUNT_AFTER_SECONDS} секунд, просмотр считается после 50% длительности.`
-    }
-  });
+app.get('/api/studio/videos/:id/analytics',requireAuth,(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  const result=analyticsService.read(routeParam(req,'id'),(req as any).user.id);
+  if(!result)return res.status(404).json({error:'Видео не найдено или принадлежит другому автору'});
+  res.json(result);
 });
 
 }
