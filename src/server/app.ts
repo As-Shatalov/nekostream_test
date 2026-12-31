@@ -52,7 +52,7 @@ import { registerAdminRoutes } from './modules/admin/routes.ts';
 /** Compose the HTTP application without listening or starting background workers. */
 export function createApp() {
 const config = readServerConfig();
-const {discoveryConfig,discoveryPredicate,localNodeId,playbackConfig,serviceConfig} = config;
+const {discoveryConfig,localNodeId,playbackConfig,serviceConfig} = config;
 const app = express();
 const storage = getLocalStorage();
 const APP_VERSION = readAppVersion();
