@@ -94,6 +94,27 @@ try {
   assert.equal(channelAnalytics.status,200);
   assert.equal(channelAnalytics.data.totals.watch_seconds,5);
   assert.equal((await call('/api/studio/analytics','GET',undefined,{Cookie:''})).status,401);
+  assert.equal((await call('/api/videos/modular-private/comments','GET',undefined,{Cookie:''})).status,404);
+  const createdComment=await call('/api/videos/modular-public/comments','POST',{body:'HTTP smoke comment'});
+  assert.equal(createdComment.status,201,JSON.stringify(createdComment.data));
+  const commentPath='/api/comments/'+createdComment.data.comment.id;
+  const likes=await Promise.all([call(commentPath+'/reaction','POST',{reaction:'like'}),call(commentPath+'/reaction','POST',{reaction:'like'})]);
+  for(const result of likes){assert.equal(result.status,200);assert.equal(result.data.likes,1);}
+  const dislike=await call(commentPath+'/reaction','POST',{reaction:'dislike'});
+  assert.equal(dislike.data.likes,0);assert.equal(dislike.data.dislikes,1);
+  assert.equal((await call(commentPath+'/like','POST')).data.likes,1);
+  const commentList=await call('/api/videos/modular-public/comments');
+  assert.equal(commentList.status,200);
+  assert.equal(commentList.headers.get('cache-control'),'private, no-store');
+  assert.equal(commentList.data.comments[0].viewer_reaction,'like');
+  const reaction=await call('/api/videos/modular-public/reaction','POST',{reaction:'like'});
+  assert.equal(reaction.status,200);assert.equal(reaction.data.likes,1);
+  assert.equal((await call('/api/videos/modular-public/reaction','POST',{reaction:'like'})).data.likes,1);
+  assert.equal((await call('/api/videos/modular-public/reaction','POST',{reaction:'none'})).data.likes,0);
+  assert.equal((await call('/api/videos/modular-public')).data.video.comments_count,1);
+  db.prepare('UPDATE comments SET hidden=1 WHERE id=?').run(createdComment.data.comment.id);
+  assert.equal((await call(commentPath+'/reaction','POST',{reaction:'like'})).status,404);
+  assert.deepEqual((await call('/api/videos/modular-public/comments')).data.comments,[]);
   const categories=await call('/api/meta/categories');
   const category=categories.data.categories[0].name;
   const bytes=Buffer.from('test');

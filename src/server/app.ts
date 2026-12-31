@@ -20,6 +20,10 @@ import { createAnalyticsRepository } from './modules/views/analytics-repository.
 import { createAnalyticsService } from './modules/views/analytics-service.ts';
 import { createViewService } from './modules/views/service.ts';
 import { registerViewsRoutes } from './modules/views/routes.ts';
+import { createVideoReactionRepository } from './modules/social/reaction-repository.ts';
+import { createVideoReactionService } from './modules/social/reaction-service.ts';
+import { createCommentRepository } from './modules/comments/repository.ts';
+import { createCommentService } from './modules/comments/service.ts';
 import { registerSocialRoutes } from './modules/social/routes.ts';
 import { registerCommentsRoutes } from './modules/comments/routes.ts';
 import { registerPlaylistsRoutes } from './modules/playlists/routes.ts';
@@ -81,9 +85,11 @@ registerVideosRoutes(app, { videoService, optionalUser });
 const viewService=createViewService({views:createViewRepository(db,playbackConfig),uid});
 registerViewsRoutes(app, { viewService, optionalUser, writeLimit });
 
-registerSocialRoutes(app, { db, requireAuth, writeLimit, now, notify });
+const videoReactionService=createVideoReactionService({reactions:createVideoReactionRepository(db,playbackConfig),now});
+registerSocialRoutes(app, { db, requireAuth, writeLimit, now, notify, videoReactionService });
 
-registerCommentsRoutes(app, { db, optionalUser, requireAuth, writeLimit, now, uid, notify });
+const commentService=createCommentService({comments:createCommentRepository(db,playbackConfig),now,uid,notify});
+registerCommentsRoutes(app, { commentService, optionalUser, requireAuth, writeLimit });
 
 registerLibraryRoutes(app, { db,requireAuth,hydrateVideos });
 

@@ -7,6 +7,8 @@ import express, { type RequestHandler } from 'express';
 import { createViewRepository } from '../src/server/modules/views/repository.ts';
 import { createViewService } from '../src/server/modules/views/service.ts';
 import { registerViewsRoutes } from '../src/server/modules/views/routes.ts';
+import { createCommentRepository } from '../src/server/modules/comments/repository.ts';
+import { createCommentService } from '../src/server/modules/comments/service.ts';
 import { registerCommentsRoutes } from '../src/server/modules/comments/routes.ts';
 import { registerRegionalAdminRoutes } from '../src/server/modules/regional-admin/routes.ts';
 import { thresholdForVideo } from '../src/server/modules/views/metrics.ts';
@@ -65,17 +67,17 @@ test('extracted view route preserves threshold, history and viewer deduplication
 
 test('extracted comments route preserves replies, notifications, counters and legacy reactions',async()=>{
   const db=new DatabaseSync(':memory:');
-  db.exec(`CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT,display_name TEXT,avatar_url TEXT,comment_name_mode TEXT);
-    INSERT INTO users VALUES ('viewer','viewer','Viewer','','username'),('owner','owner','Owner','','display_name');
-    CREATE TABLE videos(id TEXT PRIMARY KEY,creator_id TEXT,title TEXT,comments_count INTEGER);
-    INSERT INTO videos VALUES ('v','owner','Test',1);
+  db.exec(`CREATE TABLE users(id TEXT PRIMARY KEY,username TEXT,display_name TEXT,avatar_url TEXT,comment_name_mode TEXT,role TEXT);
+    INSERT INTO users VALUES ('viewer','viewer','Viewer','','username','user'),('owner','owner','Owner','','display_name','user');
+    CREATE TABLE videos(id TEXT PRIMARY KEY,creator_id TEXT,title TEXT,comments_count INTEGER,status TEXT,visibility TEXT);
+    INSERT INTO videos VALUES ('v','owner','Test',1,'published','public');
     CREATE TABLE comments(id TEXT PRIMARY KEY,video_id TEXT,user_id TEXT,parent_id TEXT,body TEXT,created_at TEXT,hidden INTEGER DEFAULT 0,pinned INTEGER DEFAULT 0,likes INTEGER DEFAULT 0,dislikes INTEGER DEFAULT 0);
     INSERT INTO comments(id,video_id,user_id,body,created_at) VALUES ('parent','v','owner','Original','2026-01-01');
     CREATE TABLE comment_likes(user_id TEXT,comment_id TEXT,created_at TEXT,PRIMARY KEY(user_id,comment_id));
     CREATE TABLE comment_dislikes(user_id TEXT,comment_id TEXT,created_at TEXT,PRIMARY KEY(user_id,comment_id));`);
   const notifications:any[]=[];
   const app=express();app.use(express.json());
-  registerCommentsRoutes(app,{db,now,uid,optionalUser,requireAuth:requireAuth as any,writeLimit:pass,notify:(...args:any[])=>{notifications.push(args);}});
+  registerCommentsRoutes(app,{commentService:createCommentService({comments:createCommentRepository(db,{enabled:false,region:'GLOBAL',playbackEnabled:false}),now,uid,notify:(...args:any[])=>{notifications.push(args);}}),optionalUser,requireAuth:requireAuth as any,writeLimit:pass});
   try{
     await withHttp(app,async call=>{
       assert.equal((await call('/api/videos/v/comments','POST',{body:'No auth'},'')).status,401);
