@@ -146,11 +146,12 @@ test('direct access matches media policy, with related results, variants and vie
   }finally{db.close();}
 });
 
-test('legacy latest/top sorts and trend time windows remain distinct',async()=>{
+test('latest/top sorts and credited trend time windows remain distinct',async()=>{
   const {db,service}=fixture();
   try{
     addVideo(db,'fresh',{age:1,views:5});addVideo(db,'older',{age:2,views:10});addVideo(db,'trend',{age:3,views:1});
-    db.prepare('INSERT INTO video_views(id,video_id,session_id,created_at) VALUES (?,?,?,?)').run('view','trend','session',new Date(at-48*3600000).toISOString());
+    db.prepare('INSERT INTO video_views(id,video_id,session_id,created_at,counted,counted_at) VALUES (?,?,?,?,1,?)').run('view','trend','session',new Date(at-48*3600000).toISOString(),new Date(at-48*3600000).toISOString());
+    db.prepare('INSERT INTO video_views(id,video_id,session_id,created_at) VALUES (?,?,?,?)').run('uncredited','fresh','uncredited',stamp);
     assert.deepEqual(ids((await service.feed({...filters,sort:'latest'},null)).videos),['fresh','older','trend']);
     assert.deepEqual(ids((await service.feed({...filters,sort:'top'},null)).videos),['older','fresh','trend']);
     assert.deepEqual(ids((await service.top('24h')).videos),['older','fresh','trend']);
