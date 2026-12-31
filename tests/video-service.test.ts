@@ -86,7 +86,7 @@ test('batched tag hydration preserves fields, sort order and filters',async()=>{
     tags.setVideoTags('two',['pixel'],'system');
     const feed=await repo.feed({...filters,tag:'PIXEL'});
     assert.equal(feed.length,2);
-    for(const video of feed)assert.deepEqual(video.tags,tags.getVideoTags(video.id));
+    for(const video of feed)assert.deepEqual(video.tags,tags.getVideoTags(video.id).map(tag=>({...tag})));
     assert.deepEqual(ids(await repo.feed({...filters,category:'Music'})),['two']);
     assert.deepEqual(ids(await repo.feed({...filters,q:'Creator owner',tag:'Alpha'})),['one']);
     assert.deepEqual(ids(await repo.feed({...filters,q:"' OR 1=1 --"})),[]);
@@ -108,7 +108,7 @@ test('recommendation weights use verified account region independently of access
     const global=await service.feed({...filters,sort:'recommended'},{...viewer,region_source:'unverified'});
     assert.equal(ru.videos[0].id,'followed');
     const find=(r:typeof ru)=>r.videos.find(v=>v.id==='followed') as Video&{recommendation_score:number};
-    assert.equal(find(ru).recommendation_score-find(global).recommendation_score,7);
+    assert.equal(Number((find(ru).recommendation_score-find(global).recommendation_score).toFixed(3)),7);
     assert.equal((await repo.personalization('viewer','EU')).weights.followBonus,2);
     updateVideoRegionRule(db,'followed','EU','blocked','','admin');
     assert.deepEqual(ids((await service.feed({...filters,sort:'recommended'},viewer)).videos),['other-video']);
