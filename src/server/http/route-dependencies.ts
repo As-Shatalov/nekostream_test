@@ -17,6 +17,7 @@ export type RouteDependencies = {
   writeLimit: RequestHandler;
   authLimit: RequestHandler;
   profileService: ReturnType<typeof import('../modules/profile/service.ts').createProfileService>;
+  viewService: ReturnType<typeof import('../modules/views/service.ts').createViewService>;
   videoService: ReturnType<typeof import('../modules/videos/service.ts').createVideoService>;
   accountService: ReturnType<typeof import('../modules/auth/service.ts').createAccountService>;
   phoneSmsLimit: RequestHandler;
