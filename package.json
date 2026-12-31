@@ -35,7 +35,8 @@
     "test:app": "tsx --test tests/composed-app.test.ts",
     "test:http": "tsx --test tests/http-configuration.test.ts",
     "test:db": "tsx --test tests/database-foundation.test.ts",
-    "test:accounts": "tsx --test tests/account-service.test.ts"
+    "test:accounts": "tsx --test tests/account-service.test.ts",
+    "test:profiles": "tsx --test tests/profile-service.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
