@@ -183,3 +183,23 @@ test('creator analytics keeps owner-only scope, empty data and credited distinct
     assert.equal(data.daily[0].watch_seconds,63);
   }finally{f.db.close();}
 });
+
+test('channel analytics aggregates only the owner videos and follows',()=>{
+  const f=fixture();
+  try{
+    f.db.prepare('INSERT INTO videos(id,creator_id,title,video_url,published_at,created_at,views) VALUES (?,?,?,?,?,?,?)').run('other-video','other','other','/uploads/other.mp4',stamp,stamp,900);
+    f.db.prepare('INSERT INTO follows VALUES (?,?,?)').run('viewer','owner',stamp);
+    f.record(5);
+    const analytics=createAnalyticsService(createAnalyticsRepository(f.db));
+    const owner=analytics.channel('owner');
+    assert.equal(owner.totals.videos,5);
+    assert.equal(owner.totals.followers,1);
+    assert.equal(owner.totals.watch_seconds,5);
+    assert.deepEqual(owner.queue,[]);
+    const other=analytics.channel('other');
+    assert.equal(other.totals.videos,1);
+    assert.equal(other.totals.views,900);
+    assert.equal(other.totals.watch_seconds,0);
+    assert.equal(other.totals.followers,0);
+  }finally{f.db.close();}
+});
