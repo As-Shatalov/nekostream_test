@@ -178,13 +178,9 @@ app.patch('/api/studio/videos/:id', writeLimit, requireAuth, (req, res) => {
 
 app.get('/api/studio/transcoder', requireAuth, (_req, res) => res.json(getTranscoderRuntimeInfo()));
 
-app.get('/api/studio/analytics', requireAuth, (req, res) => {
-  const id = (req as any).user.id;
-  const totals = db.prepare(`SELECT COUNT(*) videos,COALESCE(SUM(views),0) views,COALESCE(SUM(likes),0) likes,COALESCE(SUM(comments_count),0) comments FROM videos WHERE creator_id=?`).get(id);
-  const watch = db.prepare(`SELECT COALESCE(SUM(vv.watch_seconds),0) watch_seconds,COALESCE(AVG(vv.completion),0) avg_completion FROM video_views vv JOIN videos v ON v.id=vv.video_id WHERE v.creator_id=?`).get(id);
-  const followers = Number((db.prepare('SELECT COUNT(*) c FROM follows WHERE creator_id=?').get(id) as any).c || 0);
-  const queue = db.prepare(`SELECT status,COUNT(*) c FROM processing_jobs WHERE creator_id=? GROUP BY status`).all(id);
-  res.json({ totals: { ...(totals as any), ...(watch as any), followers }, queue });
+app.get('/api/studio/analytics',requireAuth,(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  res.json(analyticsService.channel((req as any).user.id));
 });
 
 app.get('/api/studio/videos/:id/analytics',requireAuth,(req,res)=>{
