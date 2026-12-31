@@ -37,7 +37,8 @@
     "test:db": "tsx --test tests/database-foundation.test.ts",
     "test:accounts": "tsx --test tests/account-service.test.ts",
     "test:profiles": "tsx --test tests/profile-service.test.ts",
-    "test:videos": "tsx --test tests/video-service.test.ts"
+    "test:videos": "tsx --test tests/video-service.test.ts",
+    "test:views": "tsx --test tests/view-service.test.ts tests/video-service.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
