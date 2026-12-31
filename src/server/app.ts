@@ -15,6 +15,8 @@ import { registerIdentityRoutes } from './modules/identity/routes.ts';
 import { createVideoRepository } from './modules/videos/repository.ts';
 import { createVideoService } from './modules/videos/service.ts';
 import { registerVideosRoutes } from './modules/videos/routes.ts';
+import { createViewRepository } from './modules/views/repository.ts';
+import { createViewService } from './modules/views/service.ts';
 import { registerViewsRoutes } from './modules/views/routes.ts';
 import { registerSocialRoutes } from './modules/social/routes.ts';
 import { registerCommentsRoutes } from './modules/comments/routes.ts';
@@ -74,7 +76,8 @@ registerIdentityRoutes(app, { db, phoneRegionService, requireAuth, phoneSmsLimit
 const videoService=createVideoService({videos:createVideoRepository(db,discoveryConfig,playbackConfig)});
 registerVideosRoutes(app, { videoService, optionalUser });
 
-registerViewsRoutes(app, { db, optionalUser, now, uid, writeLimit });
+const viewService=createViewService({views:createViewRepository(db,playbackConfig),uid});
+registerViewsRoutes(app, { viewService, optionalUser, writeLimit });
 
 registerSocialRoutes(app, { db, requireAuth, writeLimit, now, notify });
 
