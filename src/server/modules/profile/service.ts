@@ -3,6 +3,7 @@ import { storageKeyFromUrl, type StorageAdapter } from '../../storage.ts';
 import { looksLikeImageBuffer } from '../../file-signatures.ts';
 import { withUploadSessionLock } from '../../upload-session-lock.ts';
 import { projectAccount } from '../auth/service.ts';
+import { PROFILE_IMAGE_BYTES, PROFILE_IMAGE_TYPES } from './validation.ts';
 import type { ProfileInput, ProfileRepository } from './types.ts';
 
 export function createProfileService({profiles,storage,uid,clock=Date.now}:{
@@ -22,6 +23,8 @@ export function createProfileService({profiles,storage,uid,clock=Date.now}:{
     async uploadImage(userId:string,kind:string,file?:{buffer:Buffer;mimetype:string}) {
       if(!['avatar','banner'].includes(kind))throw new Error('Неизвестный тип изображения профиля');
       if(!file?.buffer?.length)throw new Error('Выбери изображение');
+      if(!PROFILE_IMAGE_TYPES.some(type=>type===file.mimetype))throw new Error('Изображение профиля должно быть JPEG, PNG или WebP');
+      if(file.buffer.length>PROFILE_IMAGE_BYTES)throw new Error('Файл превышает допустимый размер для этого поля.');
       if(!looksLikeImageBuffer(file.buffer))throw new Error('Файл не похож на JPEG, PNG или WebP');
       const ext=file.mimetype==='image/png'?'.png':file.mimetype==='image/jpeg'?'.jpg':'.webp';
       const name=kind+'-'+clock()+'-'+uid()+ext;
