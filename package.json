@@ -39,7 +39,8 @@
     "test:profiles": "tsx --test tests/profile-service.test.ts",
     "test:videos": "tsx --test tests/video-service.test.ts",
     "test:views": "tsx --test tests/view-service.test.ts tests/video-service.test.ts",
-    "test:engagement": "tsx --test tests/engagement-service.test.ts tests/modular-routes.test.ts"
+    "test:engagement": "tsx --test tests/engagement-service.test.ts tests/modular-routes.test.ts",
+    "test:collections": "tsx --test tests/collections-service.test.ts tests/playlist-access.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

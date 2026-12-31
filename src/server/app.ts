@@ -24,6 +24,12 @@ import { createVideoReactionRepository } from './modules/social/reaction-reposit
 import { createVideoReactionService } from './modules/social/reaction-service.ts';
 import { createCommentRepository } from './modules/comments/repository.ts';
 import { createCommentService } from './modules/comments/service.ts';
+import { createCollectionRepository } from './modules/social/collections-repository.ts';
+import { createCollectionService } from './modules/social/collections-service.ts';
+import { createLibraryRepository } from './modules/library/repository.ts';
+import { createLibraryService } from './modules/library/service.ts';
+import { createPlaylistRepository } from './modules/playlists/repository.ts';
+import { createPlaylistService } from './modules/playlists/service.ts';
 import { registerSocialRoutes } from './modules/social/routes.ts';
 import { registerCommentsRoutes } from './modules/comments/routes.ts';
 import { registerPlaylistsRoutes } from './modules/playlists/routes.ts';
@@ -46,7 +52,7 @@ import { registerAdminRoutes } from './modules/admin/routes.ts';
 /** Compose the HTTP application without listening or starting background workers. */
 export function createApp() {
 const config = readServerConfig();
-const {discoveryConfig,discoveryPredicate,localNodeId,playbackConfig,serviceConfig} = config;
+const {discoveryConfig,localNodeId,playbackConfig,serviceConfig} = config;
 const app = express();
 const storage = getLocalStorage();
 const APP_VERSION = readAppVersion();
@@ -86,19 +92,22 @@ const viewService=createViewService({views:createViewRepository(db,playbackConfi
 registerViewsRoutes(app, { viewService, optionalUser, writeLimit });
 
 const videoReactionService=createVideoReactionService({reactions:createVideoReactionRepository(db,playbackConfig),now});
-registerSocialRoutes(app, { db, requireAuth, writeLimit, now, notify, videoReactionService });
+const collectionService=createCollectionService({collections:createCollectionRepository(db,playbackConfig),now,notify});
+registerSocialRoutes(app, { requireAuth, writeLimit, videoReactionService,collectionService });
 
 const commentService=createCommentService({comments:createCommentRepository(db,playbackConfig),now,uid,notify});
 registerCommentsRoutes(app, { commentService, optionalUser, requireAuth, writeLimit });
 
-registerLibraryRoutes(app, { db,requireAuth,hydrateVideos });
+const libraryService=createLibraryService(createLibraryRepository(db,playbackConfig,hydrateVideos));
+registerLibraryRoutes(app, { requireAuth,libraryService });
 
 const profileService=createProfileService({profiles:createProfileRepository(db),storage,uid});
 registerProfileRoutes(app, { profileService,requireAuth,uploadLimit,writeLimit });
 
 registerNotificationsRoutes(app, { db,requireAuth,writeLimit,now });
 
-registerPlaylistsRoutes(app, { db, optionalUser, requireAuth, writeLimit, now, uid, hydrateVideos, discoveryPredicate });
+const playlistService=createPlaylistService({playlists:createPlaylistRepository(db,discoveryConfig,hydrateVideos),now,uid});
+registerPlaylistsRoutes(app, { playlistService,optionalUser,requireAuth,writeLimit });
 
 registerStreamsRoutes(app, { db, requireAuth, writeLimit, now, uid });
 

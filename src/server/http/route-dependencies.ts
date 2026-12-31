@@ -21,6 +21,9 @@ export type RouteDependencies = {
   viewService: ReturnType<typeof import('../modules/views/service.ts').createViewService>;
   commentService: ReturnType<typeof import('../modules/comments/service.ts').createCommentService>;
   videoReactionService: ReturnType<typeof import('../modules/social/reaction-service.ts').createVideoReactionService>;
+  collectionService: ReturnType<typeof import('../modules/social/collections-service.ts').createCollectionService>;
+  libraryService: ReturnType<typeof import('../modules/library/service.ts').createLibraryService>;
+  playlistService: ReturnType<typeof import('../modules/playlists/service.ts').createPlaylistService>;
   videoService: ReturnType<typeof import('../modules/videos/service.ts').createVideoService>;
   accountService: ReturnType<typeof import('../modules/auth/service.ts').createAccountService>;
   phoneSmsLimit: RequestHandler;
