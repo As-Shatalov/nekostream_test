@@ -1,45 +1,24 @@
-import type { Express, Request } from 'express';
-import type { RouteDependencies } from '../../http/route-dependencies.ts';
-import { EngagementError,type Actor } from '../engagement/types.ts';
-import { reactionSchema } from '../engagement/validation.ts';
-import { routeParam, fail } from '../../http/helpers.ts';
-
-export function registerSocialRoutes(app: Express, deps: Pick<RouteDependencies, 'db' | 'requireAuth' | 'writeLimit' | 'now' | 'notify' | 'videoReactionService'>) {
-  const { db, requireAuth, writeLimit, now, notify, videoReactionService } = deps;
-// REACTIONS / SOCIAL
-app.post('/api/videos/:id/reaction',writeLimit,requireAuth,(req,res)=>{
-  try{res.json(videoReactionService.set(routeParam(req,'id'),(req as Request&{user:Actor}).user,reactionSchema.parse(req.body).reaction));}
-  catch(error){fail(res,error,error instanceof EngagementError?error.status:400);}
-});
-
-for (const [path, table, counter] of [['favorite', 'favorites', 'favorites_count'], ['watch-later', 'watch_later', null]] as const) {
-  app.post(`/api/videos/:id/${path}`, writeLimit, requireAuth, (req, res) => {
-    const user = (req as any).user;
-    const videoId = routeParam(req, 'id');
-    const old = db.prepare(`SELECT 1 FROM ${table} WHERE user_id=? AND video_id=?`).get(user.id, videoId);
-    if (old) {
-      db.prepare(`DELETE FROM ${table} WHERE user_id=? AND video_id=?`).run(user.id, videoId);
-      if (counter) db.prepare(`UPDATE videos SET ${counter}=MAX(0,${counter}-1) WHERE id=?`).run(videoId);
-    } else {
-      db.prepare(`INSERT INTO ${table} (user_id,video_id,created_at) VALUES (?,?,?)`).run(user.id, videoId, now());
-      if (counter) db.prepare(`UPDATE videos SET ${counter}=${counter}+1 WHERE id=?`).run(videoId);
-    }
-    const counts = db.prepare('SELECT favorites_count FROM videos WHERE id=?').get(videoId) as any;
-    res.json({ active: !old, favoritesCount: Number(counts?.favorites_count || 0) });
+import type {Express,Request} from 'express';
+import type {RouteDependencies} from '../../http/route-dependencies.ts';
+import {EngagementError,type Actor} from '../engagement/types.ts';
+import {reactionSchema} from '../engagement/validation.ts';
+import {routeParam,fail} from '../../http/helpers.ts';
+type AuthenticatedRequest=Request&{user:Actor};
+export function registerSocialRoutes(app:Express,{requireAuth,writeLimit,videoReactionService,collectionService}:Pick<RouteDependencies,'requireAuth'|'writeLimit'|'videoReactionService'|'collectionService'>){
+  app.post('/api/videos/:id/reaction',writeLimit,requireAuth,(req,res)=>{
+    try{res.json(videoReactionService.set(routeParam(req,'id'),(req as AuthenticatedRequest).user,reactionSchema.parse(req.body).reaction));}
+    catch(error){fail(res,error,error instanceof EngagementError?error.status:400);}
   });
-}
-
-app.post('/api/creators/:id/follow', writeLimit, requireAuth, (req, res) => {
-  const user = (req as any).user;
-  const creatorId = routeParam(req, 'id');
-  if (user.id === creatorId) return res.status(400).json({ error: 'Нельзя подписаться на себя' });
-  const old = db.prepare('SELECT 1 FROM follows WHERE follower_id=? AND creator_id=?').get(user.id, creatorId);
-  if (old) db.prepare('DELETE FROM follows WHERE follower_id=? AND creator_id=?').run(user.id, creatorId);
-  else {
-    db.prepare('INSERT INTO follows (follower_id,creator_id,created_at) VALUES (?,?,?)').run(user.id, creatorId, now());
-    notify(creatorId, 'new_follower', `${user.display_name} (@${user.username}) подписался на вас.`, { actorId: user.id, targetType: 'user', targetId: user.id });
+  for(const kind of ['favorite','watch-later'] as const){
+    app.post('/api/videos/:id/'+kind,writeLimit,requireAuth,(req,res)=>{
+      res.set('Cache-Control','private, no-store');
+      try{res.json(collectionService.toggle(kind,routeParam(req,'id'),(req as AuthenticatedRequest).user));}
+      catch(error){fail(res,error,error instanceof EngagementError?error.status:400);}
+    });
   }
-  const followers = Number((db.prepare('SELECT COUNT(*) c FROM follows WHERE creator_id=?').get(creatorId) as any)?.c || 0);
-  res.json({ following: !old, followers });
-});
+  app.post('/api/creators/:id/follow',writeLimit,requireAuth,(req,res)=>{
+    res.set('Cache-Control','private, no-store');
+    try{res.json(collectionService.follow(routeParam(req,'id'),(req as AuthenticatedRequest).user));}
+    catch(error){fail(res,error,error instanceof EngagementError?error.status:400);}
+  });
 }
