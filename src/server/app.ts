@@ -4,7 +4,7 @@ import { readServerConfig, readAppVersion } from './config.ts';
 import { createRateLimits } from './http/limits.ts';
 import { createOriginGuard } from './http/origin-guard.ts';
 import { registerBaseMiddleware, registerMediaMiddleware, registerSpaAndErrorMiddleware } from './http/middleware.ts';
-import { db, getVideoTags, notify, now, publicUser, setVideoTags, slugify, uid } from './db.ts';
+import { db, getVideoTags, notify, now, setVideoTags, slugify, uid } from './db.ts';
 import { accountService, optionalUser, requireAuth, requireRole, setAuthCookie, signUser } from './auth.ts';
 import { createVideoThumbnailCandidate, getTranscoderRuntimeInfo, requestTranscodeCancel } from './transcoder.ts';
 import { createPhoneRegionService } from './phone-identity.ts';
@@ -23,6 +23,8 @@ import { registerSquadsRoutes } from './modules/squads/routes.ts';
 
 import { registerMetaRoutes } from './modules/meta/routes.ts';
 import { registerLibraryRoutes } from './modules/library/routes.ts';
+import { createProfileRepository } from './modules/profile/repository.ts';
+import { createProfileService } from './modules/profile/service.ts';
 import { registerProfileRoutes } from './modules/profile/routes.ts';
 import { registerNotificationsRoutes } from './modules/notifications/routes.ts';
 import { registerUploadsRoutes } from './modules/uploads/routes.ts';
@@ -77,7 +79,8 @@ registerCommentsRoutes(app, { db, optionalUser, requireAuth, writeLimit, now, ui
 
 registerLibraryRoutes(app, { db,requireAuth,hydrateVideos });
 
-registerProfileRoutes(app, { db,requireAuth,uploadLimit,writeLimit,storage,uid,publicUser });
+const profileService=createProfileService({profiles:createProfileRepository(db),storage,uid});
+registerProfileRoutes(app, { profileService,requireAuth,uploadLimit,writeLimit });
 
 registerNotificationsRoutes(app, { db,requireAuth,writeLimit,now });
 
