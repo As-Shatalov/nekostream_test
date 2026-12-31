@@ -64,6 +64,22 @@ try {
   assert.equal((await call('/api/me/profile','PATCH',{displayName:'Smoke Updated'})).status,200);
   // Legacy static error middleware may return 500 for a missing file.
   assert.ok((await call(uploaded.url)).status>=400);
+  const videoStamp=new Date().toISOString();
+  for(const [id,visibility] of [['modular-public','public'],['modular-private','private']]){
+    db.prepare('INSERT INTO videos(id,creator_id,title,video_url,visibility,published_at,created_at) VALUES (?,?,?,?,?,?,?)').run(id,user.id,'Modular fixture '+id,'/uploads/'+id+'.mp4',visibility,videoStamp,videoStamp);
+  }
+  const guestFeed=await call('/api/videos?q=Modular%20fixture','GET',undefined,{Cookie:''});
+  assert.equal(guestFeed.status,200);
+  assert.deepEqual(guestFeed.data.videos.map((v:any)=>v.id),['modular-public']);
+  assert.equal(typeof guestFeed.data.videos[0].recommendation_score,'number');
+  assert.ok(Array.isArray(guestFeed.data.videos[0].tags));
+  assert.equal((await call('/api/videos/top')).status,200);
+  assert.deepEqual((await call('/api/search?q=Modular%20fixture')).data.videos.map((v:any)=>v.id),['modular-public']);
+  assert.equal((await call('/api/videos/modular-private','GET',undefined,{Cookie:''})).status,404);
+  const ownVideo=await call('/api/videos/modular-private');
+  assert.equal(ownVideo.status,200);
+  assert.equal(ownVideo.headers.get('cache-control'),'private, no-store');
+  assert.equal(ownVideo.data.video.id,'modular-private');
   const categories=await call('/api/meta/categories');
   const category=categories.data.categories[0].name;
   const bytes=Buffer.from('test');
