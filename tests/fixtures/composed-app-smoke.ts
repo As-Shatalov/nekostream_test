@@ -136,6 +136,9 @@ try {
   const session=await call('/api/studio/upload-sessions','POST',{fileName:'smoke.mp4',fileSize:bytes.length,mimeType:'video/mp4',title:'Smoke upload',category});
   assert.equal(session.status,201,JSON.stringify(session.data));
   const path='/api/studio/upload-sessions/'+session.data.id;
+  const metadata=await call(path,'PATCH',{title:'Smoke updated upload',category,visibility:'private',tags:['fixture']});
+  assert.equal(metadata.status,200,JSON.stringify(metadata.data));
+  assert.equal(db.prepare('SELECT title FROM upload_sessions WHERE id=?').get(session.data.id)?.title,'Smoke updated upload');
   const chunk=await call(path+'/chunk','PUT',bytes,{'Content-Type':'application/octet-stream','X-Upload-Offset':'0'});
   assert.equal(chunk.status,200,JSON.stringify(chunk.data));
   assert.equal(chunk.data.receivedBytes,4);
