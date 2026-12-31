@@ -12,7 +12,7 @@ export function createAnalyticsRepository(db:DatabaseSync):AnalyticsRepository {
       views,likes,dislikes,favorites_count,comments_count,published_at,created_at
     FROM videos
     WHERE id=? AND creator_id=?
-  `).get(videoId, ownerId) as AnalyticsVideo;
+  `).get(videoId, ownerId) as AnalyticsVideo|undefined;
 
   if (!video) {db.exec('COMMIT');return null;}
 
@@ -26,7 +26,7 @@ export function createAnalyticsRepository(db:DatabaseSync):AnalyticsRepository {
       COALESCE(MAX(watch_seconds),0) AS max_watch_seconds
     FROM video_views
     WHERE video_id=?
-  `).get(video.id) as any;
+  `).get(video.id) as AnalyticsSessions;
 
   const daily = db.prepare(`
     SELECT
