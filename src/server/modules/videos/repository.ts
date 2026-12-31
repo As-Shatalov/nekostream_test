@@ -44,7 +44,7 @@ export function createVideoRepository(db:DatabaseSync,discovery:DiscoveryConfig,
     },
     async top(since){
       return hydrate(db.prepare(`${videoSelect} WHERE ${publicWhere}
-        ORDER BY (SELECT COUNT(*) FROM video_views vv WHERE vv.video_id=v.id AND vv.created_at>=?)*50 + v.views DESC LIMIT 30`).all(since) as VideoRow[]);
+        ORDER BY (SELECT COUNT(*) FROM video_views vv WHERE vv.video_id=v.id AND vv.counted=1 AND vv.counted_at>=?)*50 + v.views DESC LIMIT 30`).all(since) as VideoRow[]);
     },
     async search(query){
       const q=`%${query}%`;

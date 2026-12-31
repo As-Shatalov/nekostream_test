@@ -70,6 +70,9 @@ export function initializeSchema(db:DatabaseSync) {
     ensurePhoneRegionSchema(db);
     // Older databases may not have viewer_key/counted_at until the additions above.
     db.exec('CREATE INDEX IF NOT EXISTS idx_views_video_viewer ON video_views(video_id, viewer_key, counted_at DESC)');
+    // Non-unique for compatibility with historical duplicate session rows.
+    db.exec('CREATE INDEX IF NOT EXISTS idx_views_session_identity ON video_views(video_id, session_id, viewer_key, created_at, id)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_views_credited_time ON video_views(video_id, counted_at DESC) WHERE counted=1');
     // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
     // Mark them as credited so an old session cannot be credited a second time after upgrading.
     if (needsLegacyViewCredit) db.exec(`
