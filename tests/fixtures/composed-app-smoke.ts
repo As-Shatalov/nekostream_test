@@ -162,11 +162,22 @@ try {
   assert.equal(db.prepare('SELECT COUNT(*) c FROM processing_jobs WHERE video_id=?').get(completed.data.id)?.c,1);
   assert.equal(db.prepare('SELECT COUNT(*) c FROM upload_finalizations WHERE session_id=?').get(readySession.data.id)?.c,0);
   assert.equal((await call(readyPath)).data.status,'completed');
+  const jobId=completed.data.jobId;
+  assert.equal((await call('/api/studio/videos/'+completed.data.id+'/reprocess','POST')).status,409);
+  const queuedStatus=await call('/api/studio/videos/'+completed.data.id+'/status');
+  assert.equal(queuedStatus.status,200);assert.equal(queuedStatus.data.queuePosition,1);
+  const cancelledJob=await call('/api/studio/processing/'+jobId+'/cancel','POST');
+  assert.equal(cancelledJob.status,200);assert.equal(cancelledJob.data.status,'cancelled');
+  const reprocess=await call('/api/studio/videos/'+completed.data.id+'/reprocess','POST');
+  assert.equal(reprocess.status,202);assert.equal(reprocess.data.jobId,jobId);
   assert.equal((await call('/api/me/bug-reports')).status,200);
   db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user.id);
   assert.equal((await call('/api/admin/dashboard')).status,200);
   assert.equal((await call('/api/admin/regions')).status,200);
   assert.equal((await call('/api/admin/processing')).status,200);
+  assert.equal((await call('/api/admin/processing/'+jobId+'/retry','POST')).status,409);
+  assert.equal((await call('/api/admin/processing/'+jobId+'/cancel','POST')).status,200);
+  assert.equal((await call('/api/admin/processing/'+jobId+'/retry','POST')).status,200);
   assert.equal((await call('/api/mod/reports')).status,200);
   console.log('Composed application smoke passed');
 }finally{
