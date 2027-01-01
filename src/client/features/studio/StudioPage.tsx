@@ -417,27 +417,24 @@ export function VideoAnalyticsPage() {
     return ()=>controller.abort();
   },[id]);
 
-  if(!data)return <div className="page video-analytics-page">
-    <Link to="/studio" className="back-link">← Creator Studio</Link>
-    <AnalyticsReport endpoint={'/api/studio/videos/'+encodeURIComponent(String(id))+'/analytics/report'} title="Просматриваемость видео" />
-    {error?<ErrorBox message={'Прежний отчёт: '+error}/>:<p role="status">Загрузка прежнего отчёта…</p>}
-  </div>;
-
-  const s = data.summary;
-  const rule = data.viewRule;
-  const engagement = Number(s.likes || 0) + Number(s.comments || 0) + Number(s.favorites || 0);
-
   return <div className="page video-analytics-page">
     <div className="video-analytics-head">
       <div>
         <Link to="/studio" className="back-link">← Creator Studio</Link>
         <h1><BarChart3 />Статистика видео</h1>
-        <p>{data.video.title}</p>
+        {data&&<p>{data.video.title}</p>}
       </div>
-      <Link className="secondary" to={`/video/${data.video.id}`}><Play />Открыть видео</Link>
+      {data&&<Link className="secondary" to={`/video/${data.video.id}`}><Play />Открыть видео</Link>}
     </div>
-
     <AnalyticsReport endpoint={'/api/studio/videos/'+encodeURIComponent(String(id))+'/analytics/report'} title="Просматриваемость видео" />
+    {data?<LegacyVideoAnalytics data={data}/>:error?<ErrorBox message={'Прежний отчёт: '+error}/>:<p role="status">Загрузка прежнего отчёта…</p>}
+  </div>;
+}
+
+function LegacyVideoAnalytics({data}:{data:any}){
+  const s=data.summary,rule=data.viewRule;
+  const engagement=Number(s.likes||0)+Number(s.comments||0)+Number(s.favorites||0);
+  return <>
     <div className="stat-grid analytics-stats">
       <Stat n={s.public_views} label="Публичный счётчик (за всё время)" />
       <Stat n={s.credited_viewers} label="Различные ключи зрителей (за всё время)" />
@@ -485,5 +482,5 @@ export function VideoAnalyticsPage() {
         <tbody>{data.daily.map((row: any) => <tr key={row.day}><td>{row.day}</td><td>{fmt(row.views)}</td><td>{fmt(row.viewers)}</td><td>{clock(Number(row.watch_seconds || 0))}</td></tr>)}</tbody>
       </table></div> : <div className="empty">Пока недостаточно данных для прежнего отчёта. Статистика появится после просмотра аудиторией.</div>}
     </section>
-  </div>;
+  </>;
 }
