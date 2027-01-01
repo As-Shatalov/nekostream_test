@@ -142,3 +142,7 @@ npm run dev
 ## 6.6.4-c3.8c-r1 — ресурсный бюджет аналитики
 
 Фиксированная память трекера плеера; один незавершённый запрос прогресса и отмена при смене видео; пакетное чтение удержания, индексы отчётов, предельная выборка и общий token bucket. Старые отчёты не пересчитываются при polling очереди. Без новых зависимостей. См. [ANALYTICS_RESOURCE_BUDGET.md](ANALYTICS_RESOURCE_BUDGET.md). `npm run test:analytics-budget`, `npm run benchmark:analytics -- 10000 20`.
+
+## 6.6.4-c3.8d — показы, CTR и источники переходов
+
+`shared/traffic.ts`, `modules/analytics/traffic.ts`, `traffic-routes.ts`, `client/features/analytics/traffic.ts`: единый observer обложек, bounded batch queue, SQLite ledger с лимитом хранения, дедупликация ID, проверка регионального/публичного доступа, атрибуция зачёта в существующей транзакции. Общие отчёты Studio/admin, без изменения ранжирования. `npm run test:traffic`. См. [ANALYTICS_TRAFFIC.md](ANALYTICS_TRAFFIC.md).

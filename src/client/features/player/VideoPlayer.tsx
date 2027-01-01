@@ -9,12 +9,14 @@ type PlayerLevel = { index: number; height: number; bitrate: number };
 export function VideoPlayer({
   url,
   videoId,
+  impressionId,
   variants = [],
   poster,
   onViewCounted
 }: {
   url: string;
   videoId?: string;
+  impressionId?:string;
   variants?: Array<{ height: number; bitrate: number }>;
   poster?: string;
   onViewCounted?: (publicViews: number) => void;
@@ -105,6 +107,7 @@ export function VideoPlayer({
         signal:request.signal,
         body: JSON.stringify({
           sessionId: sentSession,
+          impressionId,
           watchSeconds: watched,
           currentTime: Math.min(86400,Math.max(0, el.currentTime || 0)),
           completion: Number.isFinite(el.duration) && el.duration>0 ? Math.min(1, watchedSeconds.current / el.duration) : 0,

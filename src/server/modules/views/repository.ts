@@ -1,3 +1,4 @@
+import {attributeCreditedView} from '../analytics/traffic.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { canPlayVideo, type PlaybackConfig } from '../../video-playback-access.ts';
 import type { ViewRepository, ViewTransaction, ViewVideo, ViewSession } from './types.ts';
@@ -38,6 +39,7 @@ export function createViewRepository(db:DatabaseSync,playback:PlaybackConfig):Vi
       db.prepare('UPDATE video_views SET counted=1,counted_at=? WHERE id=?').run(stamp,id);
       db.prepare('UPDATE videos SET views=views+1 WHERE id=?').run(videoId);
     },
+    attributeCredit(impressionId,videoId,viewerKey,viewId,stamp){attributeCreditedView(db,impressionId,videoId,viewerKey,viewId,stamp);},
     saveHistory(userId,videoId,position,stamp){
       db.prepare(`INSERT INTO history(user_id,video_id,progress_seconds,last_watched_at) VALUES (?,?,?,?)
         ON CONFLICT(user_id,video_id) DO UPDATE SET progress_seconds=excluded.progress_seconds,last_watched_at=excluded.last_watched_at`)

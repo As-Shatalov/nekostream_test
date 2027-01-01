@@ -27,6 +27,7 @@ export function createViewService({views,uid,clock=Date.now}:{views:ViewReposito
           if(!tx.hasRecentCredit(video.id,report.viewerKey,cutoff,id)){
             tx.credit(video.id,id,update.stamp);
             countedView=true;
+            if(report.progress.impressionId)tx.attributeCredit?.(report.progress.impressionId,video.id,report.viewerKey,id,update.stamp);
           }
         }
         if(report.viewer)tx.saveHistory(report.viewer.id,video.id,Math.floor(update.currentTime),update.stamp);

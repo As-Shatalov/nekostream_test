@@ -1,6 +1,6 @@
 import type {CoverageSnapshot} from '../../../shared/retention.ts';
 export type ViewViewer={id:string;role?:string}|null|undefined;
-export type ViewProgress={sessionId:string;watchSeconds:number;currentTime?:number;completion:number;coverage?:CoverageSnapshot};
+export type ViewProgress={sessionId:string;watchSeconds:number;currentTime?:number;completion:number;coverage?:CoverageSnapshot;impressionId?:string};
 export type ViewReport={videoId:string;viewer:ViewViewer;viewerKey:string;progress:ViewProgress};
 export type ViewVideo={id:string;creator_id:string;duration_seconds:number;views:number;status:string;visibility:string};
 export type ViewSession={id:string;watch_seconds:number;counted:number;created_at:string;last_seen_at:string;current_position:number;completion:number};
@@ -15,6 +15,7 @@ export interface ViewTransaction {
   saveCoverage(id:string,coverage:CoverageSnapshot):void;
   hasRecentCredit(videoId:string,viewerKey:string,cutoff:string,sessionId:string):boolean;
   credit(videoId:string,id:string,stamp:string):void;
+  attributeCredit?(impressionId:string,videoId:string,viewerKey:string,viewId:string,stamp:string):void;
   saveHistory(userId:string,videoId:string,position:number,stamp:string):void;
   publicViews(videoId:string):number;
 }

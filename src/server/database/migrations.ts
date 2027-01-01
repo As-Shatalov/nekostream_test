@@ -78,6 +78,24 @@ export function initializeSchema(db:DatabaseSync) {
     db.exec('CREATE INDEX IF NOT EXISTS idx_views_report_start ON video_views(created_at,video_id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_views_report_credit ON video_views(counted_at,video_id) WHERE counted=1');
     db.exec('CREATE INDEX IF NOT EXISTS idx_videos_report_owner ON videos(creator_id,id)');
+    // Optional impression ledger: bounded persisted rows, no in-memory viewer map.
+    db.exec(`
+      CREATE TABLE IF NOT EXISTS analytics_impressions(
+        id TEXT PRIMARY KEY, video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
+        viewer_key TEXT NOT NULL, source TEXT NOT NULL CHECK(source IN ('recommended','search','top','related')),
+        created_at TEXT NOT NULL, clicked_at TEXT, credited_view_id TEXT UNIQUE REFERENCES video_views(id) ON DELETE SET NULL, credited_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_traffic_time ON analytics_impressions(created_at,id);
+      CREATE INDEX IF NOT EXISTS idx_traffic_video_time ON analytics_impressions(video_id,created_at);
+      CREATE TABLE IF NOT EXISTS analytics_traffic_budget(id INTEGER PRIMARY KEY CHECK(id=1),row_count INTEGER NOT NULL CHECK(row_count>=0));
+      INSERT OR IGNORE INTO analytics_traffic_budget SELECT 1,COUNT(*) FROM analytics_impressions;
+      CREATE TRIGGER IF NOT EXISTS analytics_traffic_added AFTER INSERT ON analytics_impressions BEGIN
+        UPDATE analytics_traffic_budget SET row_count=row_count+1 WHERE id=1;
+      END;
+      CREATE TRIGGER IF NOT EXISTS analytics_traffic_removed AFTER DELETE ON analytics_impressions BEGIN
+        UPDATE analytics_traffic_budget SET row_count=row_count-1 WHERE id=1;
+      END;
+    `);
     // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
     // Mark them as credited so an old session cannot be credited a second time after upgrading.
     if (needsLegacyViewCredit) db.exec(`

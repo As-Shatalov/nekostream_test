@@ -1,3 +1,4 @@
+import {readTraffic} from './traffic.ts';
 import {assertReportRows,MAX_REPORT_ROWS} from './budget.ts';
 import {readRetention} from './retention.ts';
 import type {DatabaseSync,SQLInputValue} from 'node:sqlite';
@@ -56,7 +57,7 @@ export function createReportingRepository(db:DatabaseSync,maxRows=MAX_REPORT_ROW
           const row=qualityRows.find(r=>r.band===band);
           return {band,viewerVideoPairs:row?.viewerVideoPairs??0,creditedSessions:row?.creditedSessions??0,averageWatchSeconds:row?.averageWatchSeconds??null,averagePercentageViewed:row?.averagePercentageViewed??null};
         }) as QualityBand[];
-        return {credits,sessions,dailyCredits,dailySessions,topVideos,quality:{overall,durationBands},retention:scope.videoId===undefined?null:readRetention(db,scope.videoId,period)};
+        return {credits,sessions,dailyCredits,dailySessions,topVideos,quality:{overall,durationBands},retention:scope.videoId===undefined?null:readRetention(db,scope.videoId,period),traffic:readTraffic(db,scope,period,maxRows)};
       });
     }
   };

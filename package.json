@@ -45,10 +45,11 @@
     "test:upload-finalization": "tsx --test tests/upload-finalization.test.ts",
     "test:processing": "tsx --test tests/processing-queue.test.ts tests/upload-finalization.test.ts",
     "test:studio": "tsx --test tests/studio-ingestion.test.ts tests/processing-queue.test.ts",
-    "test:analytics": "tsx --test tests/analytics-reporting.test.ts tests/view-service.test.ts tests/retention.test.ts tests/analytics-budget.test.ts",
+    "test:analytics": "tsx --test tests/analytics-reporting.test.ts tests/view-service.test.ts tests/retention.test.ts tests/analytics-budget.test.ts tests/analytics-traffic.test.ts",
     "test:retention": "tsx --test tests/retention.test.ts",
     "test:analytics-budget": "tsx --test tests/analytics-budget.test.ts",
-    "benchmark:analytics": "node --expose-gc --import tsx scripts/analytics-benchmark.ts"
+    "benchmark:analytics": "node --expose-gc --import tsx scripts/analytics-benchmark.ts",
+    "test:traffic": "tsx --test tests/analytics-traffic.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

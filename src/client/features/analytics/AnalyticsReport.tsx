@@ -3,6 +3,8 @@ import {Link} from 'react-router-dom';
 import {api} from '../../api.ts';
 import {Stat,ErrorBox} from '../../components/common.tsx';
 
+type TrafficCounts={impressions:number;clicks:number;creditedViews:number;ctr:number|null};
+const trafficNames:Record<string,string>={recommended:'Рекомендации',search:'Поиск',top:'Топ видео',related:'Похожие видео'};
 type Quality={viewerVideoPairs:number;creditedSessions:number;averageWatchSeconds:number|null;averagePercentageViewed:number|null};
 type Report={
   period:{days:number;from:string;to:string;timezone:string};
@@ -11,6 +13,7 @@ type Report={
   topVideos:{id:string;title:string;creditedViews:number}[];
   quality:{overall:Quality;durationBands:(Quality&{band:string})[]};
   retention?:{sampleSessions:number;sampleLimited:boolean;durationSeconds:number;averageCoveragePercent:number|null;points:{percent:number;coveragePercent:number}[]}|null;
+  traffic?:{available:boolean;reason?:string;overall:TrafficCounts|null;sources:(TrafficCounts&{source:string})[]};
   recommendationSignal?:{mode:string;sufficient:boolean;minimumPairs:number}|null;
 };
 const fmt=(n:number)=>n.toLocaleString('ru-RU',{maximumFractionDigits:1});
@@ -48,6 +51,21 @@ export function AnalyticsReport({endpoint,title='Аналитика за пер�
         <Stat n={time(report.quality.overall.averageWatchSeconds)} label="Среднее время на пару зритель–видео"/>
         <Stat n={report.quality.overall.viewerVideoPairs} label="Пар зритель–видео в выборке"/>
       </div>
+      {report.traffic&&<section>
+        <h3>Охват и источники переходов</h3>
+        {!report.traffic.available||!report.traffic.overall?<p>Слишком большая выборка показов. Выберите меньший период.</p>:<>
+          <div className="stat-grid">
+            <Stat n={report.traffic.overall.impressions} label="Измеренные показы"/>
+            <Stat n={report.traffic.overall.clicks} label="Переходы по показам"/>
+            <Stat n={percent(report.traffic.overall.ctr)} label="CTR обложек"/>
+            <Stat n={report.traffic.overall.creditedViews} label="Зачтённые просмотры после переходов"/>
+          </div>
+          <div className="table-wrap"><table><thead><tr><th>Источник</th><th>Показы</th><th>Переходы</th><th>CTR</th><th>Зачтённые</th></tr></thead><tbody>
+            {report.traffic.sources.map(s=><tr key={s.source}><td>{trafficNames[s.source]??s.source}</td><td>{fmt(s.impressions)}</td><td>{fmt(s.clicks)}</td><td>{percent(s.ctr)}</td><td>{fmt(s.creditedViews)}</td></tr>)}
+          </tbody></table></div>
+          <p>Показ — не менее половины обложки на экране в течение секунды. CTR = переходы / измеренные показы. Зачёты относятся к когорте показов, а не к дате самого просмотра. Прямые открытия, неподтверждённые переходы и потерянные события не входят в эти числа. Данные экспериментальные, не влияют на рекомендации.</p>
+        </>}
+      </section>}
       <h3>Динамика зачтённых просмотров</h3>
       <svg viewBox="0 0 640 160" width="100%" role="img" aria-label="График зачтённых просмотров по дням">
         <line x1="0" x2="640" y1="140" y2="140" stroke="currentColor" opacity=".3"/>
