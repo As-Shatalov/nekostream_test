@@ -61,9 +61,9 @@ export function AnalyticsReport({endpoint,title='Аналитика за пер�
           {report.comparison.groups.map(g=><tr key={g.kind}><td>{g.kind==='own'?'Свои похожие видео':'Похожие публичные видео'}</td>{g.status==='ready'&&g.sample?<><td>{percent(g.sample.averagePercentageViewed)}</td><td>{time(g.sample.averageWatchSeconds)}</td><td>{fmt(g.videoCount??0)} / {fmt(g.sample.viewerVideoPairs)}</td></>:<td colSpan={3}>{g.status==='budget'?'Выборка слишком велика для оперативного отчёта.':g.status==='ineligible'?'Недоступно для этого видео.':'Пока недостаточно данных.'}</td>}</tr>)}
         </tbody></table></div>
         {report.quality.overall.viewerVideoPairs<20&&<p>Для сравнения результатов нужно не менее 20 пар зритель–видео у этого ролика.</p>}
-        <details><summary>Как выбираются похожие видео?</summary><p>До 100 недавних публикаций той же категории и близкой длительности. В каждой — не менее 20 пар зритель–видео с зачтёнными просмотрами. Для своего канала нужны 3 подходящих ролика, для общей группы — 10 роликов не менее чем 5 других авторов. Публичная группа учитывает текущие региональные ограничения. Сравнение не учитывает возраст публикации, позицию выдачи и состав аудитории.</p></details>
+        <details><summary>Как выбираются похожие видео?</summary><p>До 100 недавних публикаций той же категории и близкой длительности. В каждой — не менее 20 пар зритель–видео с зачтёнными просмотрами. Для своего канала нужны 3 подходящих ролика, для общей группы — 10 роликов не менее чем 5 других авторов. Публичная группа учитывает текущие региональные ограничения. Сравнение взвешено по парам зритель–видео, поэтому ролики с большей аудиторией имеют больший вес. Возраст публикации, позиция выдачи и состав аудитории не учитываются.</p></details>
       </section>}
-      {report.insights&&report.comparison&&<section>
+      {report.insights&&report.retention&&<section>
         <h3>Что можно проверить или улучшить</h3>
         {report.insights.length?report.insights.map(i=><article key={i.kind} style={{padding:'12px 0',borderBottom:'1px solid rgba(128,128,128,.25)'}}>
           <h4>{i.title}</h4><p>{i.observation}</p><p><strong>Что попробовать:</strong> {i.action}</p>
