@@ -44,7 +44,8 @@
     "test:upload-sessions": "tsx --test tests/upload-session-service.test.ts",
     "test:upload-finalization": "tsx --test tests/upload-finalization.test.ts",
     "test:processing": "tsx --test tests/processing-queue.test.ts tests/upload-finalization.test.ts",
-    "test:studio": "tsx --test tests/studio-ingestion.test.ts tests/processing-queue.test.ts"
+    "test:studio": "tsx --test tests/studio-ingestion.test.ts tests/processing-queue.test.ts",
+    "test:analytics": "tsx --test tests/analytics-reporting.test.ts tests/view-service.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
