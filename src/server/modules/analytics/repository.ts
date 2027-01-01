@@ -1,3 +1,5 @@
+import {readComparison} from './comparison.ts';
+import type {DiscoveryConfig} from '../../region-router.ts';
 import {readTraffic} from './traffic.ts';
 import {assertReportRows,MAX_REPORT_ROWS} from './budget.ts';
 import {readRetention} from './retention.ts';
@@ -8,7 +10,7 @@ import type {ReportingRepository,CreditMetrics,SessionMetrics,DailyMetrics,TopVi
 
 /** Read-only reporting over the existing video_views ledger. No new event
  * collection, identity storage or second public counter. */
-export function createReportingRepository(db:DatabaseSync,maxRows=MAX_REPORT_ROWS):ReportingRepository {
+export function createReportingRepository(db:DatabaseSync,maxRows=MAX_REPORT_ROWS,config:DiscoveryConfig={enabled:false,region:'GLOBAL'}):ReportingRepository {
   return {
     read(scope,period){
       return inTransaction(db,'read',()=>{
@@ -57,7 +59,7 @@ export function createReportingRepository(db:DatabaseSync,maxRows=MAX_REPORT_ROW
           const row=qualityRows.find(r=>r.band===band);
           return {band,viewerVideoPairs:row?.viewerVideoPairs??0,creditedSessions:row?.creditedSessions??0,averageWatchSeconds:row?.averageWatchSeconds??null,averagePercentageViewed:row?.averagePercentageViewed??null};
         }) as QualityBand[];
-        return {credits,sessions,dailyCredits,dailySessions,topVideos,quality:{overall,durationBands},retention:scope.videoId===undefined?null:readRetention(db,scope.videoId,period),traffic:readTraffic(db,scope,period,maxRows)};
+        return {credits,sessions,dailyCredits,dailySessions,topVideos,quality:{overall,durationBands},retention:scope.videoId===undefined?null:readRetention(db,scope.videoId,period),traffic:readTraffic(db,scope,period,maxRows),comparison:scope.videoId===undefined?null:readComparison(db,scope.videoId,scope.ownerId,period,maxRows,config,overall.viewerVideoPairs)};
       });
     }
   };

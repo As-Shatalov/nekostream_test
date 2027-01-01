@@ -146,3 +146,7 @@ npm run dev
 ## 6.6.4-c3.8d — показы, CTR и источники переходов
 
 `shared/traffic.ts`, `modules/analytics/traffic.ts`, `traffic-routes.ts`, `client/features/analytics/traffic.ts`: единый observer обложек, bounded batch queue, SQLite ledger с лимитом хранения, дедупликация ID, проверка регионального/публичного доступа, атрибуция зачёта в существующей транзакции. Общие отчёты Studio/admin, без изменения ранжирования. `npm run test:traffic`. См. [ANALYTICS_TRAFFIC.md](ANALYTICS_TRAFFIC.md).
+
+## 6.6.4-c3.8e — сравнительная аналитика и подсказки
+
+`analytics/comparison.ts` формирует ограниченные сопоставимые выборки, `analytics/insights.ts` превращает уже рассчитанные показатели в необязательные объяснения. UI отдельного видео показывает ориентиры и подсказки без нового сетевого запроса. Ранжирование не изменено; глобальные/канальные отчёты не выполняют сравнение. [ANALYTICS_INSIGHTS.md](ANALYTICS_INSIGHTS.md).

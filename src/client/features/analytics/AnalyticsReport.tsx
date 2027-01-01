@@ -14,6 +14,8 @@ type Report={
   quality:{overall:Quality;durationBands:(Quality&{band:string})[]};
   retention?:{sampleSessions:number;sampleLimited:boolean;durationSeconds:number;averageCoveragePercent:number|null;points:{percent:number;coveragePercent:number}[]}|null;
   traffic?:{available:boolean;reason?:string;overall:TrafficCounts|null;sources:(TrafficCounts&{source:string})[]};
+  comparison?:{category:string;minDuration:number;maxDuration:number;groups:{kind:'own'|'peers';status:'ready'|'insufficient'|'budget'|'ineligible';videoCount:number|null;sample:Quality|null}[]}|null;
+  insights?:{kind:string;title:string;observation:string;context:string;action:string;sample:number;rangeSeconds?:[number,number]}[];
   recommendationSignal?:{mode:string;sufficient:boolean;minimumPairs:number}|null;
 };
 const fmt=(n:number)=>n.toLocaleString('ru-RU',{maximumFractionDigits:1});
@@ -51,6 +53,24 @@ export function AnalyticsReport({endpoint,title='Аналитика за пер�
         <Stat n={time(report.quality.overall.averageWatchSeconds)} label="Среднее время на пару зритель–видео"/>
         <Stat n={report.quality.overall.viewerVideoPairs} label="Пар зритель–видео в выборке"/>
       </div>
+      {report.comparison&&<section>
+        <h3>Как выступает этот ролик?</h3>
+        <p>Ориентиры: категория «{report.comparison.category}», длительность от {time(report.comparison.minDuration)} до {time(report.comparison.maxDuration)}, тот же период отчёта. Это не рейтинг качества творчества.</p>
+        <div className="table-wrap"><table><thead><tr><th>Группа</th><th>Средний % просмотра</th><th>Среднее время</th><th>Видео / пары</th></tr></thead><tbody>
+          <tr><td>Это видео</td><td>{percent(report.quality.overall.averagePercentageViewed)}</td><td>{time(report.quality.overall.averageWatchSeconds)}</td><td>1 / {fmt(report.quality.overall.viewerVideoPairs)}</td></tr>
+          {report.comparison.groups.map(g=><tr key={g.kind}><td>{g.kind==='own'?'Свои похожие видео':'Похожие публичные видео'}</td>{g.status==='ready'&&g.sample?<><td>{percent(g.sample.averagePercentageViewed)}</td><td>{time(g.sample.averageWatchSeconds)}</td><td>{fmt(g.videoCount??0)} / {fmt(g.sample.viewerVideoPairs)}</td></>:<td colSpan={3}>{g.status==='budget'?'Выборка слишком велика для оперативного отчёта.':g.status==='ineligible'?'Недоступно для этого видео.':'Пока недостаточно данных.'}</td>}</tr>)}
+        </tbody></table></div>
+        {report.quality.overall.viewerVideoPairs<20&&<p>Для сравнения результатов нужно не менее 20 пар зритель–видео у этого ролика.</p>}
+        <details><summary>Как выбираются похожие видео?</summary><p>До 100 недавних публикаций той же категории и близкой длительности. В каждой — не менее 20 пар зритель–видео с зачтёнными просмотрами. Для своего канала нужны 3 подходящих ролика, для общей группы — 10 роликов не менее чем 5 других авторов. Публичная группа учитывает текущие региональные ограничения. Сравнение взвешено по парам зритель–видео, поэтому ролики с большей аудиторией имеют больший вес. Возраст публикации, позиция выдачи и состав аудитории не учитываются.</p></details>
+      </section>}
+      {report.insights&&report.retention&&<section>
+        <h3>Что можно проверить или улучшить</h3>
+        {report.insights.length?report.insights.map(i=><article key={i.kind} style={{padding:'12px 0',borderBottom:'1px solid rgba(128,128,128,.25)'}}>
+          <h4>{i.title}</h4><p>{i.observation}</p><p><strong>Что попробовать:</strong> {i.action}</p>
+          <details><summary>Почему система это предлагает?</summary><p>{i.context}</p><p>Размер выборки: {fmt(i.sample)} ({i.kind==='comparison'?'пар зритель–видео':i.kind==='coverage'?'измеренных сессий':'показов в меньшей группе'}).</p></details>
+        </article>):<p>Пока нет достаточно выраженных наблюдений для подсказок. Можно изучать графики и вернуться к сравнению после накопления данных.</p>}
+        <p>Подсказки необязательны, не меняют видео и не влияют на рекомендации.</p>
+      </section>}
       {report.traffic&&<section>
         <h3>Охват и источники переходов</h3>
         {!report.traffic.available||!report.traffic.overall?<p>Слишком большая выборка показов. Выберите меньший период.</p>:<>
@@ -91,7 +111,7 @@ export function AnalyticsReport({endpoint,title='Аналитика за пер�
       <h3>Просматриваемость по длительности</h3>
       <div className="table-wrap"><table><thead><tr><th>Длительность видео</th><th>Средний %</th><th>Среднее время</th><th>Выборка</th></tr></thead><tbody>{report.quality.durationBands.map(b=><tr key={b.band}><td>{bands[b.band]??b.band}</td><td>{percent(b.averagePercentageViewed)}</td><td>{time(b.averageWatchSeconds)}</td><td>{b.viewerVideoPairs}</td></tr>)}</tbody></table></div>
       <p>Процент — оценка по времени с ограничением до 100%, а не доля уникальных кадров. Повторные зачтённые сессии одной пары зритель–видео усредняются. Ключи зрителей приблизительны; выборка может меняться при обновлении сессий.</p>
-      {report.recommendationSignal&&<p><strong>Сигнал рекомендаций:</strong> {report.recommendationSignal.sufficient?'Минимальная выборка собрана; для эксперимента ещё требуется сопоставимый эталон.':'Недостаточно данных (нужно не менее '+report.recommendationSignal.minimumPairs+' пар).'} Влияние на выдачу отключено.</p>}
+      {report.recommendationSignal&&<p><strong>Сигнал рекомендаций:</strong> {report.recommendationSignal.sufficient?'Минимальная выборка собрана. Сравнительные отчёты пока не являются проверенным эталоном для ранжирования.':'Недостаточно данных (нужно не менее '+report.recommendationSignal.minimumPairs+' пар).'} Влияние на выдачу отключено.</p>}
       {showTop&&<><h3>Популярные видео</h3>{report.topVideos.length?<div className="table-wrap"><table><thead><tr><th>Видео</th><th>Просмотры</th></tr></thead><tbody>{report.topVideos.map(v=><tr key={v.id}><td><Link to={'/studio/videos/'+encodeURIComponent(v.id)+'/analytics'}>{v.title}</Link></td><td>{fmt(v.creditedViews)}</td></tr>)}</tbody></table></div>:<p>Пока нет зачтённых просмотров.</p>}</>}
     </>}
   </section>;
