@@ -83,7 +83,11 @@ try {
   assert.equal(ownVideo.headers.get('cache-control'),'private, no-store');
   assert.equal(ownVideo.data.video.id,'modular-private');
   db.prepare("UPDATE videos SET duration_seconds=100 WHERE id='modular-public'").run();
-  const progress={sessionId:'smoke-view-session',watchSeconds:86400,currentTime:10,completion:1,coverage:{duration:100,bins:Array.from({length:100},(_,i)=>i<5?1:0)}};
+  const impression={id:'12345678-1234-4234-8234-123456789abc',videoId:'modular-public',source:'recommended',kind:'impression'};
+  assert.equal((await call('/api/analytics/traffic','POST',{events:[impression,{...impression,kind:'click'}]})).status,200);
+  assert.equal((await call('/api/analytics/traffic','POST',{events:[{...impression,videoId:'modular-private',id:'22345678-1234-4234-8234-123456789abc'}]})).status,200);
+  assert.equal((await call('/api/analytics/traffic','POST',{events:Array(17).fill(impression)})).status,400);
+  const progress={impressionId:impression.id,sessionId:'smoke-view-session',watchSeconds:86400,currentTime:10,completion:1,coverage:{duration:100,bins:Array.from({length:100},(_,i)=>i<5?1:0)}};
   assert.equal((await call('/api/videos/modular-private/view','POST',progress,{Cookie:''})).status,404);
   const watch=await call('/api/videos/modular-public/view','POST',progress);
   assert.equal(watch.status,200,JSON.stringify(watch.data));
@@ -211,6 +215,7 @@ try {
   assert.equal(videoReport.data.daily.length,28);
   assert.equal(videoReport.data.summary.startedSessions,1);
   assert.equal(videoReport.data.summary.watchSecondsForStartedSessions,5);
+  assert.deepEqual(videoReport.data.traffic.overall,{impressions:1,clicks:1,creditedViews:0,ctr:100});
   assert.equal(videoReport.data.retention.sampleSessions,1);
   assert.equal(videoReport.data.retention.averageCoveragePercent,5);
   assert.equal(videoReport.data.retention.points[4].coveragePercent,100);
