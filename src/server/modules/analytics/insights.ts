@@ -33,7 +33,7 @@ export function buildCreatorInsights(quality:QualitySample,comparison:Comparison
       const start=retention.durationSeconds*at/20,end=retention.durationSeconds*(at+1)/20;
       results.push({kind:'coverage',title:'Участок с заметным снижением покрытия',
         observation:`${time(start)}–${time(end)}: покрытие ${fmt(windows[at])}% против ${fmt(windows[at-1])}% в предыдущем участке.`,
-        context:'Это не число ушедших зрителей и не доказательство причины снижения. Перемотки и естественное завершение просмотра могут влиять на график.',
+        context:'Это не число ушедших зрителей и не доказательство причины снижения. Перемотки и естественное завершение просмотра могут влиять на график.'+(retention.sampleLimited?' Использована ограниченная выборка последних измеренных сессий.':''),
         action:'Пересмотри этот фрагмент и переход к нему. Проверь, соответствует ли он ожиданиям аудитории.',
         sample:retention.sampleSessions,rangeSeconds:[start,end]});
     }
