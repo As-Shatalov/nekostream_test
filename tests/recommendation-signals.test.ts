@@ -35,6 +35,8 @@ test('snapshot signals deduplicate pairs, ignore immature/treatment traffic and 
     imp.run('repeat','viewer0',stamp,stamp,stamp,null);imp.run('immature','late',new Date(at-1000).toISOString(),stamp,stamp,null);imp.run('treatment','test',stamp,stamp,stamp,'treatment');
     for(let i=0;i<20;i++){view.run('v'+i,'s'+i,'viewer'+i,stamp,stamp);cover.run('v'+i,bins);}
     view.run('bad','bad','bad',stamp,stamp);cover.run('bad','not json');
+    view.run('wrong-type','wrong-type','bad-type',stamp,stamp);cover.run('wrong-type',JSON.stringify(Array(100).fill('1')));
+    view.run('repeat-coverage','repeat-coverage','viewer0',stamp,stamp);cover.run('repeat-coverage',bins);
     db.exec('COMMIT');
     const period=reportPeriod(7,at);
     const read=()=>readExtraSignals(db,['v'],period,at);

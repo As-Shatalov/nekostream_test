@@ -47,10 +47,10 @@ export function createRecommendationIntegration(db:DatabaseSync,config:Discovery
     return parsed.success?{...parsed.data,autoRefresh:parsed.data.autoRefresh??false,enhancedSignals:parsed.data.enhancedSignals??false}:{...defaults};
   }
   function status(){
-    const now=clock();
+    const now=clock(),policy=settings();
     const fresh=snapshot!==null&&now>=snapshot.at&&now-snapshot.at<SNAPSHOT_TTL_MS;
     const state=failed?'error':!snapshot?'missing':!fresh?'stale':snapshot.status;
-    return {region:config.region,discoveryFilterActive:config.enabled,version:settings().enhancedSignals?ENHANCED_ALGORITHM_VERSION:QUALITY_ALGORITHM_VERSION,settings:settings(),globalEnabled:experimentStore.effective('GLOBAL').mode==='preview',
+    return {region:config.region,discoveryFilterActive:config.enabled,version:policy.enhancedSignals?ENHANCED_ALGORITHM_VERSION:QUALITY_ALGORITHM_VERSION,settings:policy,globalEnabled:experimentStore.effective('GLOBAL').mode==='preview',
       snapshot:{status:state,generatedAt:snapshot?new Date(snapshot.at).toISOString():null,
         candidates:snapshot?.candidates??0,features:snapshot?.features.size??0,
         extras:snapshot?.extra?{trafficVideos:snapshot.extra.trafficVideos,coverageVideos:snapshot.extra.coverageVideos,trafficBudget:snapshot.extra.trafficBudget,coverageBudget:snapshot.extra.coverageBudget}:null,
@@ -109,7 +109,7 @@ export function createRecommendationIntegration(db:DatabaseSync,config:Discovery
         const profile=experimentStore.effective(effectiveAccountRegion(viewer));
         if(profile.mode!=='preview'||profile.maxAdjustment===0)return legacy;
         // Only existing authorized candidates, and only if metadata still matches.
-        // A v2 setting must never be measured as v1 (or vice versa). Wait for a matching snapshot.
+        // v2 requires extra aggregates; v1 may reuse the base fields of a v2 snapshot.
         if(policy.enhancedSignals&&!snapshot.extra)return legacy;
         const adjustments=new Map<string,number>();
         let adjusted=false;
@@ -137,7 +137,7 @@ export function createRecommendationIntegration(db:DatabaseSync,config:Discovery
         if(policy.enhancedSignals)proposed=diversifyTop(proposed,profile.maxAdjustment*policy.weight*.4);
         if(!adjusted&&!legacy.some((v,i)=>v.id!==proposed[i]?.id))return legacy;
         evaluated=inc(evaluated);
-        if(legacy.slice(0,10).some((v,i)=>v.id!==proposed[i]?.id))changedTop10=inc(changedTop10);
+        if(legacy.some((v,i)=>i<10&&v.id!==proposed[i]?.id))changedTop10=inc(changedTop10);
         // Anonymous viewers always receive legacy. Stable cohort, not random per request.
         if(policy.mode!=='experimental'||!viewer?.id||policy.experimentPercent===0)return legacy;
         const treatment=experimentBucket(viewer.id)<policy.experimentPercent;
