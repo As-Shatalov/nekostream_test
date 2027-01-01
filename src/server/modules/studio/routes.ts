@@ -1,3 +1,4 @@
+import {AnalyticsBudgetError} from '../analytics/budget.ts';
 import type {Express,Request,Response} from 'express';
 import type {RouteDependencies} from '../../http/route-dependencies.ts';
 import {routeParam,fail} from '../../http/helpers.ts';
@@ -6,12 +7,12 @@ import {StudioError} from './types.ts';
 import {studioMetadataSchema,generateThumbnailSchema,selectThumbnailSchema} from './validation.ts';
 
 type StudioRequest=Request&{user:{id:string;username:string}};
-export function registerStudioRoutes(app:Express,{requireAuth,writeLimit,uploadLimit,studioService,processingService,analyticsService,getTranscoderRuntimeInfo}:Pick<RouteDependencies,'requireAuth'|'writeLimit'|'uploadLimit'|'studioService'|'processingService'|'analyticsService'|'getTranscoderRuntimeInfo'>){
+export function registerStudioRoutes(app:Express,{requireAuth,writeLimit,uploadLimit,studioService,processingService,analyticsService,getTranscoderRuntimeInfo,analyticsLimit}:Pick<RouteDependencies,'requireAuth'|'writeLimit'|'uploadLimit'|'studioService'|'processingService'|'analyticsService'|'getTranscoderRuntimeInfo'|'analyticsLimit'>){
   const actor=(req:Request)=>(req as StudioRequest).user;
   const guard=async(res:Response,work:()=>unknown,status=200)=>{
     res.set('Cache-Control','private, no-store');
     try{res.status(status).json(await work());}
-    catch(error){fail(res,error,error instanceof StudioError||error instanceof QueueError?error.status:400);}
+    catch(error){fail(res,error,error instanceof StudioError||error instanceof QueueError||error instanceof AnalyticsBudgetError?error.status:400);}
   };
   app.get('/api/studio/videos',requireAuth,(req,res)=>guard(res,()=>studioService.list(actor(req).id)));
   app.get('/api/studio/videos/:id/thumbnails',requireAuth,(req,res)=>guard(res,()=>studioService.thumbnails(routeParam(req,'id'),actor(req).id)));
@@ -29,8 +30,8 @@ export function registerStudioRoutes(app:Express,{requireAuth,writeLimit,uploadL
   app.get('/api/studio/videos/:id/status',requireAuth,(req,res)=>guard(res,()=>studioService.status(routeParam(req,'id'),actor(req).id)));
   app.patch('/api/studio/videos/:id',writeLimit,requireAuth,(req,res)=>guard(res,()=>studioService.update(routeParam(req,'id'),actor(req).id,studioMetadataSchema.parse(req.body))));
   app.get('/api/studio/transcoder',requireAuth,(_req,res)=>guard(res,()=>getTranscoderRuntimeInfo()));
-  app.get('/api/studio/analytics',requireAuth,(req,res)=>guard(res,()=>analyticsService.channel(actor(req).id)));
-  app.get('/api/studio/videos/:id/analytics',requireAuth,(req,res)=>guard(res,()=>{
+  app.get('/api/studio/analytics',requireAuth,analyticsLimit,(req,res)=>guard(res,()=>analyticsService.channel(actor(req).id)));
+  app.get('/api/studio/videos/:id/analytics',requireAuth,analyticsLimit,(req,res)=>guard(res,()=>{
     const result=analyticsService.read(routeParam(req,'id'),actor(req).id);
     if(!result)throw new StudioError(404,'Видео не найдено или принадлежит другому автору');
     return result;
