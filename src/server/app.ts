@@ -6,7 +6,7 @@ import { createOriginGuard } from './http/origin-guard.ts';
 import { registerBaseMiddleware, registerMediaMiddleware, registerSpaAndErrorMiddleware } from './http/middleware.ts';
 import { db, getVideoTags, notify, now, setVideoTags, slugify, uid } from './db.ts';
 import { accountService, optionalUser, requireAuth, requireRole, setAuthCookie, signUser } from './auth.ts';
-import { createVideoThumbnailCandidate, getTranscoderRuntimeInfo, requestTranscodeCancel } from './transcoder.ts';
+import { createVideoThumbnailCandidate, getTranscoderRuntimeInfo, signalTranscodeCancel } from './transcoder.ts';
 import { createPhoneRegionService } from './phone-identity.ts';
 import { createTwilioPhoneProvider } from './phone-provider.ts';
 
@@ -44,6 +44,9 @@ import { createProfileService } from './modules/profile/service.ts';
 import { registerProfileRoutes } from './modules/profile/routes.ts';
 import { registerNotificationsRoutes } from './modules/notifications/routes.ts';
 import { registerUploadsRoutes } from './modules/uploads/routes.ts';
+import { existsSync } from 'node:fs';
+import { createProcessingRepository } from './modules/processing/repository.ts';
+import { createProcessingService } from './modules/processing/service.ts';
 import { registerStudioRoutes } from './modules/studio/routes.ts';
 import { registerBugsRoutes } from './modules/bugs/routes.ts';
 import { registerModerationRoutes } from './modules/moderation/routes.ts';
@@ -114,7 +117,8 @@ registerStreamsRoutes(app, { db, requireAuth, writeLimit, now, uid });
 const {startCleanup: startUploadCleanup} = registerUploadsRoutes(app, { db,requireAuth,writeLimit,uploadLimit,uploadChunkLimit,storage,now,uid,notify,setVideoTags });
 
 const analyticsService=createAnalyticsService(createAnalyticsRepository(db));
-registerStudioRoutes(app, { analyticsService, db,requireAuth,writeLimit,uploadLimit,storage,now,uid,notify,hydrateVideo,setVideoTags,createVideoThumbnailCandidate,getTranscoderRuntimeInfo,requestTranscodeCancel });
+const processingService=createProcessingService({queue:createProcessingRepository(db,now,uid),now,uid,notify,audit,sourceExists:url=>existsSync(storage.localPathFromUrl('uploads',url)),signalCancel:signalTranscodeCancel});
+registerStudioRoutes(app, { analyticsService, db,requireAuth,writeLimit,uploadLimit,storage,now,uid,notify,hydrateVideo,setVideoTags,createVideoThumbnailCandidate,getTranscoderRuntimeInfo,processingService });
 
 registerBugsRoutes(app, { db,requireAuth,bugReportLimit,storage,now,uid,notify,appVersion:APP_VERSION });
 
@@ -122,7 +126,7 @@ registerModerationRoutes(app, { db,requireAuth,requireRole,writeLimit,now,uid,au
 
 registerRegionalAdminRoutes(app, { db, requireRole, discoveryConfig, playbackConfig, serviceConfig, phoneRegionService, localNodeId, audit });
 
-registerAdminRoutes(app, { db,requireRole,now,uid,audit,notify,slugify,requestTranscodeCancel });
+registerAdminRoutes(app, { db,requireRole,now,uid,audit,notify,slugify,processingService });
 
 registerSquadsRoutes(app, { db });
 
