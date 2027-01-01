@@ -22,13 +22,22 @@ export function insertQueuedJob(db:DatabaseSync,id:string,videoId:string,creator
 }
 export function createProcessingRepository(db:DatabaseSync,now:()=>string,uid:()=>string){
   const jobSelect='SELECT pj.*,v.title,v.moderation_state,v.original_video_url,v.video_url FROM processing_jobs pj JOIN videos v ON v.id=pj.video_id';
+  function findJob(id:string){return (db.prepare(jobSelect+' WHERE pj.id=?').get(id) as QueueJob|undefined)??null;}
+  function findVideoJob(id:string){return (db.prepare(jobSelect+' WHERE pj.video_id=?').get(id) as QueueJob|undefined)??null;}
+  function finishCancelled(job:QueueJob,message:string){
+    const stamp=now();
+    const changed=db.prepare("UPDATE processing_jobs SET status='cancelled',stage='cancelled',cancel_requested=0,worker_id=NULL,completed_at=?,error=NULL WHERE id=? AND status IN ('queued','processing')").run(stamp,job.id);
+    if(Number(changed.changes)!==1)return;
+    db.prepare("UPDATE videos SET video_url=original_video_url,status=?,processing_stage='cancelled',processing_error=NULL,updated_at=? WHERE id=?").run(job.moderation_state==='removed'?'blocked':'published',stamp,job.video_id);
+    event(job,'cancelled','cancelled',0,message,stamp);
+  }
   function event(job:ClaimedJob,type:string,stage:string,progress:number,message:string,stamp=now()){
     db.prepare('INSERT INTO processing_job_events (id,job_id,video_id,event_type,stage,progress,message,created_at) VALUES (?,?,?,?,?,?,?,?)').run(uid(),job.id,job.video_id,type,stage,progress,message,stamp);
   }
   return {
     transaction<T>(work:()=>T){return inTransaction(db,'write',work);},
-    job(id:string){return (db.prepare(jobSelect+' WHERE pj.id=?').get(id) as QueueJob|undefined)??null;},
-    forVideo(id:string){return (db.prepare(jobSelect+' WHERE pj.video_id=?').get(id) as QueueJob|undefined)??null;},
+    job:findJob,
+    forVideo:findVideoJob,
     video(id:string){return (db.prepare('SELECT id,creator_id,title,original_video_url,video_url,moderation_state FROM videos WHERE id=?').get(id) as QueueVideo|undefined)??null;},
     quota(userId:string){assertQueueCapacity(db,userId);},
     event,
@@ -55,10 +64,21 @@ export function createProcessingRepository(db:DatabaseSync,now:()=>string,uid:()
       return {...job,history:history.reverse()};
     },
     position(videoId:string){
-      const job=this.forVideo(videoId);
+      const job=findVideoJob(videoId);
       if(!job||job.status!=='queued'||job.cancel_requested)return null;
       // Nominal priority/FIFO position, not a prediction of fair scheduling.
       return Number(db.prepare("SELECT COUNT(*) c FROM processing_jobs WHERE status='queued' AND cancel_requested=0 AND (priority>? OR (priority=? AND (queued_at<? OR (queued_at=? AND id<?))))").get(job.priority,job.priority,job.queued_at,job.queued_at,job.id)?.c??0)+1;
+    },
+    finishCancelled(id:string){
+      inTransaction(db,'write',()=>{const job=findJob(id);if(job?.status==='processing')finishCancelled(job,'Обработка отменена; исходник сохранён');});
+    },
+    recoverInterrupted(){
+      // Single API/worker process only. Do not recover another live worker.
+      inTransaction(db,'write',()=>{
+        const rows=db.prepare(jobSelect+" WHERE pj.status IN ('queued','processing') AND pj.cancel_requested=1").all() as QueueJob[];
+        for(const job of rows)finishCancelled(job,'Запрос отмены сохранён после перезапуска');
+        db.prepare("UPDATE processing_jobs SET status='queued',stage='queued',progress=0,worker_id=NULL,started_at=NULL WHERE status='processing'").run();
+      });
     },
     claim(workerId:string,lastCreatorId:string|null):ClaimedJob|null{
       return inTransaction(db,'write',()=>{
