@@ -138,3 +138,7 @@ npm run dev
 ## 6.6.4-c3.8c — измеренное удержание
 
 `src/shared/retention.ts`, `modules/views/retention.ts`, `modules/analytics/retention.ts` собирают ограниченное покрытие 100 участков через существующий view API, сохраняют отдельно от счётчика в `video_view_coverage`, агрегируют измеренные сессии отдельного видео и отображают график в Studio. Отчёты без измерений не подменяют данные нулём. `npm run test:retention`. Ограничения и локальная проверка — [ANALYTICS.md](ANALYTICS.md).
+
+## 6.6.4-c3.8c-r1 — ресурсный бюджет аналитики
+
+Фиксированная память трекера плеера; один незавершённый запрос прогресса и отмена при смене видео; пакетное чтение удержания, индексы отчётов, предельная выборка и общий token bucket. Старые отчёты не пересчитываются при polling очереди. Без новых зависимостей. См. [ANALYTICS_RESOURCE_BUDGET.md](ANALYTICS_RESOURCE_BUDGET.md). `npm run test:analytics-budget`, `npm run benchmark:analytics -- 10000 20`.
