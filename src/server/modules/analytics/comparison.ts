@@ -23,11 +23,12 @@ export function readComparison(db:DatabaseSync,videoId:string,ownerId:string,per
   const duration=Number(target.duration_seconds);
   if(!Number.isFinite(duration)||duration<=0)return null;
   const category=String(target.category);
+  const targetPublic=target.status==='published'&&target.visibility==='public'&&target.moderation_state==='active';
   const minDuration=duration/2,maxDuration=duration*2;
   const common="v.id<>? AND v.category=? AND v.duration_seconds>=? AND v.duration_seconds<=? AND v.status='published' AND v.moderation_state='active'";
   function group(kind:ComparisonGroup['kind']):ComparisonGroup{
     if(kind==='peers'&&targetPairs<MIN_QUALITY_PAIRS)return unavailable(kind,'insufficient');
-    if(kind==='peers'&&(target.status!=='published'||target.visibility!=='public'||target.moderation_state!=='active'||!db.prepare('SELECT 1 FROM videos v WHERE v.id=? AND ('+discoveryVideoPredicate(config)+')').get(videoId)))return unavailable(kind,'ineligible');
+    if(kind==='peers'&&(!targetPublic||!db.prepare('SELECT 1 FROM videos v WHERE v.id=? AND ('+discoveryVideoPredicate(config)+')').get(videoId)))return unavailable(kind,'ineligible');
     const filter=kind==='own'?'v.creator_id=?':"v.creator_id<>? AND v.visibility='public' AND ("+discoveryVideoPredicate(config)+")";
     const candidates=db.prepare('SELECT v.id FROM videos v WHERE '+common+' AND '+filter+' ORDER BY v.published_at DESC,v.id DESC LIMIT ?').all(videoId,category,minDuration,maxDuration,ownerId,MAX_COMPARISON_VIDEOS) as {id:string}[];
     const minimum=kind==='own'?MIN_OWN_VIDEOS:MIN_PEER_VIDEOS;
