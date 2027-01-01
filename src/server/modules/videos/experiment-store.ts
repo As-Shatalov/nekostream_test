@@ -10,8 +10,9 @@ export function ensureExperimentSchema(db:DatabaseSync){
 }
 export class ExperimentConflict extends Error{}
 export function createExperimentStore(db:DatabaseSync,audit:(actor:string,action:string,targetType:string,targetId:string,metadata:unknown)=>void,now=()=>new Date().toISOString()){
+  const readPolicy=db.prepare('SELECT settings_json,revision,updated_at FROM recommendation_experiments WHERE region=?');
   function read(region:RegionCode):ExperimentPolicy{
-    const row=db.prepare('SELECT settings_json,revision,updated_at FROM recommendation_experiments WHERE region=?').get(region);
+    const row=readPolicy.get(region);
     if(!row)return defaultExperimentPolicy(region);
     const settings=experimentSettingsSchema.parse(JSON.parse(String(row.settings_json)));
     if(region==='GLOBAL'&&settings.mode==='inherit')throw new Error('Invalid GLOBAL experiment mode');

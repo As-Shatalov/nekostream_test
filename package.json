@@ -48,11 +48,12 @@
     "test:analytics": "tsx --test tests/analytics-reporting.test.ts tests/view-service.test.ts tests/retention.test.ts tests/analytics-budget.test.ts tests/analytics-traffic.test.ts tests/analytics-insights.test.ts tests/recommendation-experiment.test.ts tests/recommendation-integration.test.ts",
     "test:retention": "tsx --test tests/retention.test.ts",
     "test:analytics-budget": "tsx --test tests/analytics-budget.test.ts",
+    "benchmark:recommendations": "node --expose-gc --import tsx scripts/recommendation-benchmark.ts",
     "benchmark:analytics": "node --expose-gc --import tsx scripts/analytics-benchmark.ts",
     "test:traffic": "tsx --test tests/analytics-traffic.test.ts",
     "test:insights": "tsx --test tests/analytics-insights.test.ts",
     "test:recommendation-experiment": "tsx --test tests/recommendation-experiment.test.ts",
-    "test:recommendations": "tsx --test tests/recommendation-integration.test.ts tests/recommendation-refresh-loop.test.ts tests/recommendation-ab.test.ts tests/recommendation-experiment.test.ts tests/video-service.test.ts"
+    "test:recommendations": "tsx --test tests/recommendation-integration.test.ts tests/recommendation-refresh-loop.test.ts tests/recommendation-ab.test.ts tests/recommendation-signals.test.ts tests/recommendation-experiment.test.ts tests/video-service.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

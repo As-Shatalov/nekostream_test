@@ -242,6 +242,7 @@ try {
   assert.equal(rec.data.settings.mode,'legacy');assert.equal(rec.data.snapshot.status,'missing');
   assert.equal(rec.data.globalEnabled,false);
   assert.equal(rec.data.settings.autoRefresh,false);
+  assert.equal(rec.data.settings.enhancedSignals,false);
   assert.equal(rec.data.automatic.running,false);
   const ab=await call(recommendationPath+'/ab?days=7');
   assert.equal(ab.status,200);assert.equal(ab.headers.get('cache-control'),'private, no-store');assert.deepEqual(ab.data.experiments,[]);
