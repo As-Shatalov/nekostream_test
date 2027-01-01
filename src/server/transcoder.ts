@@ -565,15 +565,8 @@ function claimNext(workerId:string,lastCreatorId:string|null):Job|null {
   return processingQueue.claim(workerId,lastCreatorId);
 }
 
-function markCancelled(job: Job) {
-  const stamp = now();
-  const video = db.prepare('SELECT moderation_state FROM videos WHERE id=?').get(job.video_id) as any;
-  const finalStatus = String(video?.moderation_state || 'active') === 'removed' ? 'blocked' : 'published';
-  db.prepare(`UPDATE processing_jobs SET status='cancelled',stage='cancelled',cancel_requested=0,worker_id=NULL,completed_at=?,error=NULL WHERE id=?`)
-    .run(stamp, job.id);
-  db.prepare(`UPDATE videos SET video_url=original_video_url,status=?,processing_stage='cancelled',processing_error=NULL,updated_at=? WHERE id=?`)
-    .run(finalStatus, stamp, job.video_id);
-  addJobEvent(job.id, job.video_id, 'cancelled', 'cancelled', 0, 'Обработка отменена; исходник сохранён');
+function markCancelled(job:Job){
+  processingQueue.finishCancelled(job.id);
 }
 
 async function workerLoop(index: number) {
@@ -635,7 +628,7 @@ export function getTranscoderRuntimeInfo() {
 }
 
 export async function startTranscodeWorkers() {
-  db.prepare(`UPDATE processing_jobs SET status='queued',stage='queued',progress=0,worker_id=NULL,started_at=NULL,cancel_requested=0 WHERE status='processing'`).run();
+  processingQueue.recoverInterrupted();
   selectedEncoder = await detectEncoder();
   effectiveWorkers = workerCountFor(selectedEncoder);
   transcoderReady = true;
