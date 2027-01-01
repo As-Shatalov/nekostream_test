@@ -98,6 +98,12 @@ export function initializeSchema(db:DatabaseSync) {
         UPDATE analytics_traffic_budget SET row_count=row_count-1 WHERE id=1;
       END;
     `);
+    db.exec(`CREATE TABLE IF NOT EXISTS recommendation_analytics_settings(
+      region TEXT PRIMARY KEY REFERENCES region_policies(code),
+      mode TEXT NOT NULL CHECK(mode IN ('legacy','shadow','experimental')),
+      weight REAL NOT NULL CHECK(weight>=0 AND weight<=1),
+      experiment_percent INTEGER NOT NULL CHECK(experiment_percent>=0 AND experiment_percent<=10)
+    )`);
     // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
     // Mark them as credited so an old session cannot be credited a second time after upgrading.
     if (needsLegacyViewCredit) db.exec(`

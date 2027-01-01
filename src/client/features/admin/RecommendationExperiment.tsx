@@ -47,9 +47,9 @@ export function RecommendationExperiment(){
   function save(event:FormEvent){
     event.preventDefault();if(!row||busy)return;
     if(!weight.trim()||!limit.trim()||!Number.isFinite(Number(weight))||!Number.isFinite(Number(limit))||Number(weight)<0||Number(weight)>1||Number(limit)<0||Number(limit)>.25){setError('Проверьте диапазоны параметров.');return;}
-    if(region==='GLOBAL'&&mode!==row.policy.mode&&!window.confirm('Изменить глобальный режим предпросмотра? Это затронет все регионы, но не текущую выдачу.'))return;
+    if(region==='GLOBAL'&&mode!==row.policy.mode&&!window.confirm('Изменить глобальный режим? Это затронет все регионы и может разрешить или остановить отдельно включённый пилот.'))return;
     run(signal=>api<PolicyResponse>(path+'/'+region,{method:'PUT',signal,body:JSON.stringify({revision:row.policy.revision,settings:{mode,absoluteWeight:Number(weight),maxAdjustment:Number(limit)}})}),result=>{
-      setData(result);setPreview(null);setMessage('Настройки сохранены. Живая выдача не изменена.');
+      setData(result);setPreview(null);setMessage('Настройки сохранены. Пилот учитывает действующий профиль и общий выключатель.');
     });
   }
   function calculate(event:FormEvent){
@@ -58,13 +58,13 @@ export function RecommendationExperiment(){
     run(signal=>api<Preview>(path+'/preview',{method:'POST',signal,body:JSON.stringify({region,videoId:videoId.trim(),days})}),setPreview);
   }
   return <section className="panel">
-    <div className="panel-heading"><div><h2>Экспериментальные рекомендации</h2><p>Рабочий алгоритм: {data?.liveAlgorithm??'legacy-v1'}. Предпросмотр не изменяет порядок видео у зрителей.</p></div><button type="button" className="secondary" disabled={busy} onClick={load}>Обновить</button></div>
+    <div className="panel-heading"><div><h2>Экспериментальные рекомендации</h2><p>Базовый алгоритм: {data?.liveAlgorithm??'legacy-v1'}. Ручной предпросмотр сам по себе не изменяет порядок видео у зрителей.</p></div><button type="button" className="secondary" disabled={busy} onClick={load}>Обновить</button></div>
     {error&&<p role="alert" className="danger">{error}</p>}
     {message&&<p role="status">{message}</p>}
     {data&&row?<fieldset disabled={busy}>
       <label>Регион настроек<select value={region} onChange={e=>{setRegion(e.target.value);setPreview(null);}}>{data.regions.map(r=><option key={r.policy.region} value={r.policy.region}>{labels[r.policy.region]??r.policy.region} ({r.policy.region})</option>)}</select></label>
       <p>Действующий режим эксперимента: <strong>{row.effective.mode==='preview'?'Ручной предпросмотр':'Выключен'}</strong>. Ревизия: {row.policy.revision}. Глобальная ревизия: {row.effective.globalRevision}.</p>
-      <p>Глобальное отключение имеет приоритет над любыми региональными настройками. Регион здесь выбирает параметры, а не место проживания зрителей или хранилище статистики.</p>
+      <p>Глобальное отключение имеет приоритет над любыми региональными настройками, включая пилот ниже. Регион здесь выбирает параметры, а не место проживания зрителей или хранилище статистики.</p>
       <form onSubmit={save}>
         <label>Режим<select value={mode} onChange={e=>{setMode(e.target.value as Mode);setPreview(null);}}>{region!=='GLOBAL'&&<option value="inherit">Наследовать общие настройки</option>}<option value="off">Выключен</option><option value="preview">Ручной предпросмотр</option></select></label>
         {mode!=='inherit'&&<div className="profile-settings-modern">
@@ -88,7 +88,7 @@ export function RecommendationExperiment(){
       <h3>Результат предпросмотра</h3>
       <p>Данные текущего экземпляра: {preview.instanceRegion}; фильтр выдачи {preview.discoveryFilterActive?'включён':'выключен'}. Профиль параметров: {preview.policy.region}, версия {preview.policy.version}.</p>
       {preview.status==='ready'&&preview.sample&&preview.reference?<><p><strong>Поправка: {preview.adjustment!==null&&preview.adjustment>0?'+':''}{preview.adjustment?.toFixed(4)}</strong></p><div className="table-wrap"><table><thead><tr><th>Показатель</th><th>Видео</th><th>Ориентир</th></tr></thead><tbody><tr><td>Пары зритель–видео</td><td>{num(preview.sample.pairs)}</td><td>{num(preview.reference.pairs)}</td></tr><tr><td>Среднее время (сек.)</td><td>{num(preview.sample.seconds)}</td><td>{num(preview.reference.seconds)}</td></tr><tr><td>Средний процент</td><td>{num(preview.sample.percentage)}%</td><td>{num(preview.reference.percentage)}%</td></tr></tbody></table></div></>:<p>{preview.status==='disabled'?'Эксперимент выключен.':preview.status==='ineligible'?'Видео недоступно для этого эксперимента.':'Пока недостаточно подходящих данных или превышен бюджет эталонной выборки.'}</p>}
-      <p>Не является прогнозом позиции, охвата или качества видео. Рабочая выдача не изменена.</p>
+      <p>Не является прогнозом позиции, охвата или качества видео. Сам ручной расчёт не изменил выдачу.</p>
     </section>}
   </section>;
 }

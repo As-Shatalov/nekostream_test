@@ -232,7 +232,14 @@ try {
   assert.equal((await call('/api/studio/videos/missing/analytics/report')).status,404);
   assert.equal((await call('/api/studio/analytics/report','GET',undefined,{Cookie:''})).status,401);
   assert.equal((await call('/api/me/bug-reports')).status,200);
+  const recommendationPath='/api/admin/analytics/recommendations';
+  assert.equal((await call(recommendationPath,'GET',undefined,{Cookie:''})).status,401);
+  assert.equal((await call(recommendationPath)).status,403);
   db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user.id);
+  const rec=await call(recommendationPath);
+  assert.equal(rec.status,200);assert.equal(rec.headers.get('cache-control'),'private, no-store');
+  assert.equal(rec.data.settings.mode,'legacy');assert.equal(rec.data.snapshot.status,'missing');
+  assert.equal(rec.data.globalEnabled,false);
   assert.equal((await call('/api/admin/dashboard')).status,200);
   const platformReport=await call('/api/admin/analytics/report?days=7');
   assert.equal(platformReport.status,200,JSON.stringify(platformReport.data));
