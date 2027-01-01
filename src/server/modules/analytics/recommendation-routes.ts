@@ -12,7 +12,7 @@ export function registerRecommendationAnalyticsRoutes(app:Express,{requireRole,w
   app.patch(path,...requireRole('admin'),writeLimit,(req,res)=>{
     res.set('Cache-Control','private, no-store');
     const parsed=recommendationSettingsSchema.safeParse(req.body);
-    if(!parsed.success)return res.status(400).json({error:'Недопустимый режим, вес или процент эксперимента (0–10)'});
+    if(!parsed.success)return res.status(400).json({error:'Недопустимый режим, вес, процент эксперимента (0–10) или настройка автообновления'});
     return res.json(integration.update(parsed.data,(previous,next)=>audit(actor(req),'admin.recommendations.settings','recommendation_analytics','settings',{previous,next})));
   });
   app.post(path+'/refresh',...requireRole('admin'),writeLimit,(req,res)=>{

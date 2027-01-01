@@ -104,3 +104,48 @@ test('budget refuses oversized cohort and failed audit rolls back settings',()=>
       assert.equal(recommendationSettingsSchema.safeParse(value).success,false);
   }finally{f.db.close();}
 });
+
+test('automatic refresh is opt-in, gated by profiles and FFmpeg, shares cooldown and persists settings',()=>{
+  const f=fixture();try{
+    assert.equal(f.integration.autoRefreshTick(),'disabled');
+    assert.equal(f.integration.status().automatic.running,false);
+    f.integration.update({mode:'shadow',weight:1,experimentPercent:0,autoRefresh:true},()=>{});
+    assert.equal(f.integration.autoRefreshTick(),'disabled');
+    f.store.update('GLOBAL',0,{mode:'preview',absoluteWeight:.5,maxAdjustment:.25},'admin');
+    f.db.prepare("INSERT INTO processing_jobs(id,video_id,creator_id,status,queued_at) VALUES (?,?,?,'queued',?)").run('job','target','owner',stamp);
+    assert.equal(f.integration.autoRefreshTick(),'processing');
+    assert.equal(f.integration.status().snapshot.status,'missing');
+    f.db.exec("UPDATE processing_jobs SET status='completed' WHERE id='job'");
+    const tick=f.integration.autoRefreshTick();
+    assert.ok(tick==='refreshed'||tick==='backoff');
+    const status=f.integration.status();
+    assert.equal(status.snapshot.status,'ready');
+    assert.equal(status.automatic.lastSource,'automatic');
+    assert.ok(status.automatic.lastDurationMs!==null);
+    assert.throws(()=>f.integration.refresh(),RefreshCooldownError);
+    assert.ok(['waiting','backoff'].includes(f.integration.autoRefreshTick()));
+    const restarted=createRecommendationIntegration(f.db,config,()=>at);
+    assert.equal(restarted.status().settings.autoRefresh,true);
+    f.integration.update({mode:'shadow',weight:.5,experimentPercent:0},()=>{});
+    assert.equal(f.integration.status().settings.autoRefresh,true);
+    f.integration.update({mode:'legacy',weight:0,experimentPercent:0},()=>{});
+    assert.equal(f.integration.status().settings.autoRefresh,false);
+    assert.equal(f.integration.autoRefreshTick(),'disabled');
+  }finally{f.db.close();}
+});
+test('automatic budget refusal backs off; manual refresh remains an explicit override',()=>{
+  const f=fixture();try{
+    f.store.update('GLOBAL',0,{mode:'preview',absoluteWeight:.5,maxAdjustment:.25},'admin');
+    f.integration.update({mode:'shadow',weight:1,experimentPercent:0,autoRefresh:true},()=>{});
+    f.video('large','owner',100,MAX_SNAPSHOT_ROWS);
+    assert.equal(f.integration.autoRefreshTick(),'backoff');
+    assert.equal(f.integration.status().snapshot.status,'budget');
+    f.setTime(at+10*60_000);
+    assert.equal(f.integration.autoRefreshTick(),'backoff');
+    f.db.exec("DELETE FROM videos WHERE id='large'");
+    assert.equal(f.integration.refresh().snapshot.status,'ready');
+    assert.equal(f.integration.status().automatic.lastSource,'manual');
+    f.store.update('GLOBAL',1,{mode:'off',absoluteWeight:.5,maxAdjustment:.25},'admin');
+    assert.equal(f.integration.autoRefreshTick(),'disabled');
+  }finally{f.db.close();}
+});

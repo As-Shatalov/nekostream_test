@@ -104,6 +104,7 @@ export function initializeSchema(db:DatabaseSync) {
       weight REAL NOT NULL CHECK(weight>=0 AND weight<=1),
       experiment_percent INTEGER NOT NULL CHECK(experiment_percent>=0 AND experiment_percent<=10)
     )`);
+    addColumn('recommendation_analytics_settings', 'auto_refresh INTEGER NOT NULL DEFAULT 0 CHECK(auto_refresh IN (0,1))');
     // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
     // Mark them as credited so an old session cannot be credited a second time after upgrading.
     if (needsLegacyViewCredit) db.exec(`

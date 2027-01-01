@@ -101,3 +101,7 @@ recommendationSignal доступен для отдельного видео: м
 ## c3.8f2 — пакетный пилот интеграции с рекомендациями
 
 Ручной локальный снимок признаков и режимы Legacy / Shadow / Experimental используют сохранённые региональные профили c3.8f1 и их глобальный выключатель. По умолчанию Legacy. См. [ANALYTICS_RECOMMENDATIONS.md](ANALYTICS_RECOMMENDATIONS.md). Активный режим для всей аудитории не реализован.
+
+## c3.8f3 — безопасное автообновление снимка рекомендаций
+
+Опциональный планировщик с единым жизненным циклом, пропуском при очереди FFmpeg, общим cooldown, backoff и диагностикой в админке. Legacy и GLOBAL off блокируют авторасчёт. [ANALYTICS_RECOMMENDATIONS.md](ANALYTICS_RECOMMENDATIONS.md).

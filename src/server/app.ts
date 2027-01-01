@@ -157,5 +157,5 @@ registerSquadsRoutes(app, { db });
 
 registerSpaAndErrorMiddleware(app);
 
-return {app,startUploadCleanup};
+return {app,startUploadCleanup,startRecommendationRefresh:recommendations.startAutoRefresh};
 }
