@@ -7,10 +7,10 @@ export const RECOMMENDATION_ALGORITHM_VERSION='legacy-v1' as const;
 /** Stable ordering of the same candidate set. Preserve the existing score
  * precision, reason priority and tie order. One timestamp per ranking run
  * makes results reproducible; do not mix access policy into scoring. */
-export function rankRecommendations(videos:readonly Video[],context:Personalization,at:number) {
+export function rankRecommendations(videos:readonly Video[],context:Personalization,at:number,adjustments?:ReadonlyMap<string,number>) {
   const {affinities,followedCreators,weights}=context;
   return videos.map(video=>{
-    const score=scoreRecommendation(video,affinities,followedCreators,weights,at);
+    const score=scoreRecommendation(video,affinities,followedCreators,weights,at)+(adjustments?.get(video.id)??0);
     const why=followedCreators.has(video.creator_id)
       ? 'Автор из ваших подписок'
       : affinities.has(video.category)
@@ -20,9 +20,8 @@ export function rankRecommendations(videos:readonly Video[],context:Personalizat
   }).sort((a,b)=>b.recommendation_score-a.recommendation_score);
 }
 
-/** Offline experiment only: the caller must provide a reference from matching
- * duration/category and eligible discovery context, excluding this video.
- * No reference has yet been collected or validated. Never call in live feed. */
+/** Experimental coefficient, computed during bounded snapshot refresh only.
+ * The caller must supply an independent comparable reference. */
 export function previewWatchQualityAdjustment(sample:QualitySample,reference:QualitySample):number{
   const valid=(x:QualitySample,min:number)=>Number.isInteger(x.viewerVideoPairs)&&x.viewerVideoPairs>=min
     && x.averageWatchSeconds!==null&&Number.isFinite(x.averageWatchSeconds)&&x.averageWatchSeconds>=0

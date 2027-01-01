@@ -7,20 +7,23 @@ import { SafeThumb, SectionTitle, Stat } from '../../components/common.tsx';
 import { stageLabel } from '../studio/stage-label.ts';
 import { bugDeviceSummary } from '../bugs/device-summary.ts';
 import { AnalyticsReport } from '../analytics/AnalyticsReport.tsx';
+import {RecommendationAnalytics} from './RecommendationAnalytics.tsx';
 import RegionalAdministration from '../../RegionalAdministration.tsx';
 
 export function AdminPage() {
   const [params, setParams] = useSearchParams();
   const regions = params.get('tab') === 'regions';
   const analytics = params.get('tab') === 'analytics';
+  const recommendations = params.get('tab') === 'recommendations';
   return <div className="page">
     <SectionTitle icon={<Crown />} title="Администрация" sub="Управление платформой и региональными настройками." />
     <nav className="segmented" aria-label="Разделы администрации">
-      <button type="button" className={!regions && !analytics ? 'on' : ''} aria-pressed={!regions && !analytics} onClick={() => setParams({tab:'overview'})}>Общее управление</button>
+      <button type="button" className={!regions && !analytics && !recommendations ? 'on' : ''} aria-pressed={!regions && !analytics && !recommendations} onClick={() => setParams({tab:'overview'})}>Общее управление</button>
       <button type="button" className={regions ? 'on' : ''} aria-pressed={regions} onClick={() => setParams({tab:'regions'})}>Регионы</button>
       <button type="button" className={analytics ? 'on' : ''} aria-pressed={analytics} onClick={() => setParams({tab:'analytics'})}>Аналитика</button>
+      <button type="button" className={recommendations ? 'on' : ''} aria-pressed={recommendations} onClick={() => setParams({tab:'recommendations'})}>Рекомендации</button>
     </nav>
-    {analytics ? <AnalyticsReport endpoint="/api/admin/analytics/report" title="Аналитика платформы" /> : regions ? <RegionalAdministration /> : <AdminOverview />}
+    {recommendations ? <RecommendationAnalytics /> : analytics ? <AnalyticsReport endpoint="/api/admin/analytics/report" title="Аналитика платформы" /> : regions ? <RegionalAdministration /> : <AdminOverview />}
   </div>;
 }
 

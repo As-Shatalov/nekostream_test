@@ -50,7 +50,8 @@
     "test:analytics-budget": "tsx --test tests/analytics-budget.test.ts",
     "benchmark:analytics": "node --expose-gc --import tsx scripts/analytics-benchmark.ts",
     "test:traffic": "tsx --test tests/analytics-traffic.test.ts",
-    "test:insights": "tsx --test tests/analytics-insights.test.ts"
+    "test:insights": "tsx --test tests/analytics-insights.test.ts",
+    "test:recommendations": "tsx --test tests/recommendation-integration.test.ts tests/video-service.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

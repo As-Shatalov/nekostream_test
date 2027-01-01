@@ -1,3 +1,5 @@
+import {createRecommendationIntegration} from './modules/analytics/recommendation-integration.ts';
+import {registerRecommendationAnalyticsRoutes} from './modules/analytics/recommendation-routes.ts';
 import {registerTrafficRoutes} from './modules/analytics/traffic-routes.ts';
 import {createTrafficCollector} from './modules/analytics/traffic.ts';
 import {createReportBudgetMiddleware} from './modules/analytics/budget.ts';
@@ -97,7 +99,9 @@ registerAuthRoutes(app, { accountService, optionalUser, signUser, setAuthCookie,
 
 registerIdentityRoutes(app, { db, phoneRegionService, requireAuth, phoneSmsLimit, writeLimit });
 
-const videoService=createVideoService({videos:createVideoRepository(db,discoveryConfig,playbackConfig)});
+const recommendations=createRecommendationIntegration(db,discoveryConfig);
+const videoService=createVideoService({videos:createVideoRepository(db,discoveryConfig,playbackConfig),recommendations});
+registerRecommendationAnalyticsRoutes(app,{requireRole,writeLimit,audit,integration:recommendations});
 registerVideosRoutes(app, { videoService, optionalUser });
 
 const viewService=createViewService({views:createViewRepository(db,playbackConfig),uid});

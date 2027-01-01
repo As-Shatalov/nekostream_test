@@ -1,8 +1,9 @@
 import { effectiveAccountRegion } from '../../region-policy.ts';
+import type {createRecommendationIntegration} from '../analytics/recommendation-integration.ts';
 import { rankRecommendations } from './recommendations.ts';
 import type { FeedRequest, VideoRepository, VideoViewer } from './types.ts';
 
-export function createVideoService({videos,clock=Date.now}:{videos:VideoRepository;clock?:()=>number}) {
+export function createVideoService({videos,clock=Date.now,recommendations}:{videos:VideoRepository;clock?:()=>number;recommendations?:Pick<ReturnType<typeof createRecommendationIntegration>,'rank'>}) {
   return {
     async feed(request:FeedRequest,viewer:VideoViewer) {
       const rows=await videos.feed(request);
@@ -10,7 +11,8 @@ export function createVideoService({videos,clock=Date.now}:{videos:VideoReposito
       // Legacy top sort is within the latest 80, not a catalog-wide ranking.
       if(request.sort==='top')return {videos:[...rows].sort((a,b)=>Number(b.views)-Number(a.views))};
       const context=await videos.personalization(viewer?.id,effectiveAccountRegion(viewer));
-      return {videos:rankRecommendations(rows,context,clock())};
+      const at=clock();
+      return {videos:recommendations?recommendations.rank(rows,context,viewer,at):rankRecommendations(rows,context,at)};
     },
     async top(window:string) {
       const since=window==='24h' ? new Date(clock()-86_400_000).toISOString()
