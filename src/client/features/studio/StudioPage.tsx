@@ -425,7 +425,7 @@ export function VideoAnalyticsPage() {
       <Stat n={s.credited_viewers} label="Различные ключи зрителей (за всё время)" />
       <Stat n={clock(s.watch_seconds)} label="Общее время просмотра" />
       <Stat n={clock(s.avg_watch_seconds)} label="Средний просмотр" />
-      <Stat n={`${Math.round(Number(s.avg_completion || 0) * 100)}%`} label="Среднее досматривание" />
+      <Stat n={`${Math.round(Number(s.avg_completion || 0) * 100)}%`} label="Прежняя оценка среднего просмотра" />
     </div>
 
     <div className="analytics-grid">
@@ -465,7 +465,7 @@ export function VideoAnalyticsPage() {
       {data.daily.length ? <div className="table-wrap"><table>
         <thead><tr><th>День</th><th>Просмотры</th><th>Зрители</th><th>Время просмотра</th></tr></thead>
         <tbody>{data.daily.map((row: any) => <tr key={row.day}><td>{row.day}</td><td>{fmt(row.views)}</td><td>{fmt(row.viewers)}</td><td>{clock(Number(row.watch_seconds || 0))}</td></tr>)}</tbody>
-      </table></div> : <div className="empty">Пока недостаточно данных. Посмотри ролик с другого аккаунта хотя бы {rule.countAfterSeconds} секунд.</div>}
+      </table></div> : <div className="empty">Пока недостаточно данных для прежнего отчёта. Статистика появится после просмотра аудиторией.</div>}
     </section>
   </div>;
 }
