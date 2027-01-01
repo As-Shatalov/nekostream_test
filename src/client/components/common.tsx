@@ -29,16 +29,17 @@ export function SectionTitle({ icon, title, sub, more }: { icon?: ReactNode; tit
 
 export function VideoCard({v,rank,source}:{v:VideoT;rank?:number;source?:TrafficSource}){
   const thumb=useRef<HTMLDivElement>(null);
-  const [qualified,setQualified]=useState<{id:string;videoId:string;source:TrafficSource}|null>(null);
-  const current=qualified?.videoId===v.id&&qualified.source===source?qualified:null;
+  const exposure=source==='recommended'?v.recommendation_exposure:undefined;
+  const [qualified,setQualified]=useState<{id:string;videoId:string;source:TrafficSource;exposure?:string}|null>(null);
+  const current=qualified?.videoId===v.id&&qualified.source===source&&qualified.exposure===exposure?qualified:null;
   useEffect(()=>{
     if(!source||!thumb.current||typeof crypto.randomUUID!=='function')return;
     const element=thumb.current;
     return observeThumbnail(element,()=>{
       const id=crypto.randomUUID();
-      if(recordTraffic({id,videoId:v.id,source,kind:'impression'}))setQualified({id,videoId:v.id,source});
+      if(recordTraffic({id,videoId:v.id,source,kind:'impression',exposure}))setQualified({id,videoId:v.id,source,exposure});
     });
-  },[v.id,source]);
+  },[v.id,source,exposure]);
   return <Link to={`/video/${v.id}`} className="video-card" state={current?{impressionId:current.id}:undefined} onClick={event=>{
     if(current&&event.button===0&&!event.ctrlKey&&!event.metaKey&&!event.shiftKey&&!event.altKey&&!event.defaultPrevented){
       recordTraffic({...current,kind:'click'});

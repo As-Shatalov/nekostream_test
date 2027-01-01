@@ -1,4 +1,5 @@
 import {createHash} from 'node:crypto';
+import {experimentFingerprint,type createExposureSigner} from './recommendation-exposure.ts';
 import {performance} from 'node:perf_hooks';
 import {createRecommendationRefreshLoop,AUTO_CHECK_MS,AUTO_REFRESH_MS,AUTO_BACKOFF_MS,SLOW_REFRESH_MS} from './recommendation-refresh-loop.ts';
 import type {DatabaseSync} from 'node:sqlite';
@@ -27,7 +28,7 @@ export function experimentBucket(id:string):number {
 export class RefreshCooldownError extends Error {
   constructor(public readonly retryAfter:number){super('Повторное обновление снимка пока недоступно');}
 }
-export function createRecommendationIntegration(db:DatabaseSync,config:DiscoveryConfig,clock=Date.now,experimentStore=createExperimentStore(db,()=>{})){
+export function createRecommendationIntegration(db:DatabaseSync,config:DiscoveryConfig,clock=Date.now,experimentStore=createExperimentStore(db,()=>{}),exposureSigner?:ReturnType<typeof createExposureSigner>){
   let snapshot:Snapshot|null=null,lastAttempt:number|null=null,failed=false;
   let evaluated=0,changedTop10=0,experimentalServed=0;
   let lastDurationMs:number|null=null,lastSource:'manual'|'automatic'|null=null;
@@ -113,10 +114,14 @@ export function createRecommendationIntegration(db:DatabaseSync,config:Discovery
         evaluated=inc(evaluated);
         if(legacy.slice(0,10).some((v,i)=>v.id!==proposed[i]?.id))changedTop10=inc(changedTop10);
         // Anonymous viewers always receive legacy. Stable cohort, not random per request.
-        if(policy.mode==='experimental'&&viewer?.id&&experimentBucket(viewer.id)<policy.experimentPercent){
-          experimentalServed=inc(experimentalServed);return proposed;
-        }
-        return legacy;
+        if(policy.mode!=='experimental'||!viewer?.id||policy.experimentPercent===0)return legacy;
+        const treatment=experimentBucket(viewer.id)<policy.experimentPercent;
+        if(treatment)experimentalServed=inc(experimentalServed);
+        const selected=treatment?proposed:legacy;
+        if(!exposureSigner)return selected;
+        const experiment=experimentFingerprint([QUALITY_ALGORITHM_VERSION,config.region,config.enabled,profile.region,
+          profile.globalRevision,profile.localRevision,profile.absoluteWeight,profile.maxAdjustment,policy.weight,policy.experimentPercent,context.weights]);
+        return selected.map(v=>({...v,recommendation_exposure:exposureSigner.issue(experiment,treatment?'treatment':'control',viewer.id,v.id,config.region,at)}));
       }catch{return legacy;}
     }
   };

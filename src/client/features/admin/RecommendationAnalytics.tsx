@@ -1,5 +1,6 @@
 import {useEffect,useState,useRef,type FormEvent} from 'react';
 import {api} from '../../api.ts';
+import {RecommendationAB} from './RecommendationAB.tsx';
 
 type Settings={mode:'legacy'|'shadow'|'experimental';weight:number;experimentPercent:number;autoRefresh:boolean};
 type Status={region:string;discoveryFilterActive:boolean;version:string;settings:Settings;globalEnabled:boolean;
@@ -69,5 +70,6 @@ export function RecommendationAnalytics(){
       <p>Сравнено выдач: {data.diagnostics.evaluated} · изменился топ-10: {data.diagnostics.changedTop10} · экспериментальных выдач: {data.diagnostics.experimentalServed}.</p>
       <p>Изменение порядка не доказывает улучшение рекомендаций. CTR и удержание пока не используются как веса.</p>
     </>}
+    <RecommendationAB />
   </section>;
 }

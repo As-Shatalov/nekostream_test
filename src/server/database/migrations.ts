@@ -105,6 +105,11 @@ export function initializeSchema(db:DatabaseSync) {
       experiment_percent INTEGER NOT NULL CHECK(experiment_percent>=0 AND experiment_percent<=10)
     )`);
     addColumn('recommendation_analytics_settings', 'auto_refresh INTEGER NOT NULL DEFAULT 0 CHECK(auto_refresh IN (0,1))');
+    addColumn('analytics_impressions', 'experiment_key TEXT');
+    addColumn('analytics_impressions', "experiment_arm TEXT CHECK(experiment_arm IN ('control','treatment'))");
+    addColumn('analytics_impressions', 'exposure_id TEXT');
+    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS idx_traffic_exposure_id ON analytics_impressions(exposure_id) WHERE exposure_id IS NOT NULL;
+      CREATE INDEX IF NOT EXISTS idx_traffic_experiment_time ON analytics_impressions(created_at,experiment_key) WHERE experiment_key IS NOT NULL;`);
     // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
     // Mark them as credited so an old session cannot be credited a second time after upgrading.
     if (needsLegacyViewCredit) db.exec(`

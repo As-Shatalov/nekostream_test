@@ -235,6 +235,7 @@ try {
   const recommendationPath='/api/admin/analytics/recommendations';
   assert.equal((await call(recommendationPath,'GET',undefined,{Cookie:''})).status,401);
   assert.equal((await call(recommendationPath)).status,403);
+  assert.equal((await call(recommendationPath+'/ab')).status,403);
   db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user.id);
   const rec=await call(recommendationPath);
   assert.equal(rec.status,200);assert.equal(rec.headers.get('cache-control'),'private, no-store');
@@ -242,6 +243,9 @@ try {
   assert.equal(rec.data.globalEnabled,false);
   assert.equal(rec.data.settings.autoRefresh,false);
   assert.equal(rec.data.automatic.running,false);
+  const ab=await call(recommendationPath+'/ab?days=7');
+  assert.equal(ab.status,200);assert.equal(ab.headers.get('cache-control'),'private, no-store');assert.deepEqual(ab.data.experiments,[]);
+  assert.equal((await call(recommendationPath+'/ab?days=91')).status,400);
   assert.equal((await call('/api/admin/dashboard')).status,200);
   const platformReport=await call('/api/admin/analytics/report?days=7');
   assert.equal(platformReport.status,200,JSON.stringify(platformReport.data));

@@ -5,6 +5,7 @@ import { readFeedQuery, readSearchQuery, readTopWindow } from './validation.ts';
 
 export function registerVideosRoutes(app:Express,{videoService,optionalUser}:Pick<RouteDependencies,'videoService'|'optionalUser'>) {
   app.get('/api/videos',async(req,res)=>{
+    res.set('Cache-Control','private, no-store');
     const viewer=await optionalUser(req);
     res.json(await videoService.feed(readFeedQuery(req.query),viewer));
   });

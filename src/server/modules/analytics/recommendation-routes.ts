@@ -1,13 +1,20 @@
 import type {Express,Request} from 'express';
+import {parseReportDays,type ReportDays} from './period.ts';
+import type {readRecommendationAB} from './recommendation-ab-report.ts';
 import type {RouteDependencies} from '../../http/route-dependencies.ts';
 import {recommendationSettingsSchema,RefreshCooldownError,type createRecommendationIntegration} from './recommendation-integration.ts';
 
-export function registerRecommendationAnalyticsRoutes(app:Express,{requireRole,writeLimit,audit,integration}:
-  Pick<RouteDependencies,'requireRole'|'writeLimit'|'audit'>&{integration:ReturnType<typeof createRecommendationIntegration>}){
+export function registerRecommendationAnalyticsRoutes(app:Express,{requireRole,writeLimit,audit,integration,analyticsLimit,abReport}:
+  Pick<RouteDependencies,'requireRole'|'writeLimit'|'audit'|'analyticsLimit'>&{integration:ReturnType<typeof createRecommendationIntegration>;abReport:(days:ReportDays)=>ReturnType<typeof readRecommendationAB>}){
   const path='/api/admin/analytics/recommendations';
   const actor=(req:Request)=>(req as Request&{user:{id:string}}).user.id;
   app.get(path,...requireRole('admin'),(_req,res)=>{
     res.set('Cache-Control','private, no-store');return res.json(integration.status());
+  });
+  app.get(path+'/ab',...requireRole('admin'),analyticsLimit,(req,res)=>{
+    const days=parseReportDays(req.query.days);
+    if(days===null)return res.status(400).json({error:'Допустимые периоды: 7, 28, 90 дней'});
+    return res.json(abReport(days));
   });
   app.patch(path,...requireRole('admin'),writeLimit,(req,res)=>{
     res.set('Cache-Control','private, no-store');
