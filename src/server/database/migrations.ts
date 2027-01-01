@@ -1,3 +1,4 @@
+import {ensureExperimentSchema} from '../modules/videos/experiment-store.ts';
 import type { DatabaseSync } from 'node:sqlite';
 import { ensureNodeRegistrySchema } from '../region-node-registry.ts';
 import { ensureRegionSchema } from '../region-store.ts';
@@ -66,6 +67,7 @@ export function initializeSchema(db:DatabaseSync) {
 
     // Idempotent regionalization scaffold; legacy rows remain on their real current storage.
     ensureRegionSchema(db);
+    ensureExperimentSchema(db);
     ensureNodeRegistrySchema(db);
     ensurePhoneRegionSchema(db);
     // Older databases may not have viewer_key/counted_at until the additions above.
