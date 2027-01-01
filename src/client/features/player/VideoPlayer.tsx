@@ -1,3 +1,4 @@
+import {createCoverageTracker,MAX_COVERAGE_RATE} from '../../../shared/retention.ts';
 import { useEffect, useRef, useState } from 'react';
 import Hls from 'hls.js';
 import { api } from '../../api.ts';
@@ -21,6 +22,7 @@ export function VideoPlayer({
   const hlsRef = useRef<Hls | null>(null);
   const session = useRef(crypto.randomUUID());
   const watchedSeconds = useRef(0);
+  const coverage = useRef(createCoverageTracker());
   const lastMediaTime = useRef<number | null>(null);
   const lastSentWatch = useRef(0);
   const countedLocally = useRef(false);
@@ -30,6 +32,7 @@ export function VideoPlayer({
   useEffect(() => {
     session.current = crypto.randomUUID();
     watchedSeconds.current = 0;
+    coverage.current = createCoverageTracker();
     lastMediaTime.current = null;
     lastSentWatch.current = 0;
     countedLocally.current = false;
@@ -82,19 +85,21 @@ export function VideoPlayer({
     if (!force && watched - lastSentWatch.current < 5 && !(watched >= 10 && lastSentWatch.current < 10)) return;
 
     lastSentWatch.current = watched;
+    const sentSession=session.current;
 
     try {
       const result: any = await api(`/api/videos/${videoId}/view`, {
         method: 'POST',
         body: JSON.stringify({
-          sessionId: session.current,
+          sessionId: sentSession,
           watchSeconds: watched,
           currentTime: Math.max(0, el.currentTime || 0),
-          completion: el.duration ? Math.min(1, watchedSeconds.current / el.duration) : 0
+          completion: Number.isFinite(el.duration) && el.duration>0 ? Math.min(1, watchedSeconds.current / el.duration) : 0,
+          coverage:coverage.current.snapshot()??undefined
         })
       });
 
-      if (result.countedView && !countedLocally.current) {
+      if (sentSession===session.current && result.countedView && !countedLocally.current) {
         countedLocally.current = true;
         onViewCounted?.(Number(result.publicViews || 0));
       }
@@ -122,6 +127,7 @@ export function VideoPlayer({
       // Large jumps are seeks/stalls, not genuine watch time.
       if (activeWatchDelta > 0 && activeWatchDelta <= 5) {
         watchedSeconds.current += activeWatchDelta;
+        if(rate<=MAX_COVERAGE_RATE)coverage.current.add(lastMediaTime.current,current,el.duration);
       }
     }
 

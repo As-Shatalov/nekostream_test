@@ -185,6 +185,13 @@ CREATE TABLE IF NOT EXISTS video_views (
 );
 CREATE INDEX IF NOT EXISTS idx_views_video_time ON video_views(video_id, created_at DESC);
 
+-- Optional bounded playback coverage, separate from legacy credit counters.
+CREATE TABLE IF NOT EXISTS video_view_coverage (
+  view_id TEXT PRIMARY KEY REFERENCES video_views(id) ON DELETE CASCADE,
+  duration_seconds REAL NOT NULL CHECK(duration_seconds>0 AND duration_seconds<=86400),
+  bins_json TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS video_reactions (
   user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,

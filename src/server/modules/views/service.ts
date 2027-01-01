@@ -1,3 +1,4 @@
+import {mergeCoverage} from './retention.ts';
 import { thresholdForVideo, VIEW_DEDUPE_MINUTES } from './metrics.ts';
 import { normalizeProgress } from './progress.ts';
 import type { ViewReport,ViewRepository,ViewResult } from './types.ts';
@@ -14,6 +15,11 @@ export function createViewService({views,uid,clock=Date.now}:{views:ViewReposito
         const id=previous?.id??uid();
         if(previous)tx.updateSession(id,update);
         else tx.insertSession(id,report,update);
+        if(report.progress.coverage){
+          const stored=tx.readCoverage(id);
+          const coverage=mergeCoverage(report.progress.coverage,stored,Number(video.duration_seconds||0),update.watchSeconds);
+          if(coverage&&(!stored||coverage.bins.some((n,i)=>n!==stored.bins[i])))tx.saveCoverage(id,coverage);
+        }
         const threshold=thresholdForVideo(Number(video.duration_seconds||0));
         let countedView=false;
         if(!previous?.counted&&update.watchSeconds>=threshold){

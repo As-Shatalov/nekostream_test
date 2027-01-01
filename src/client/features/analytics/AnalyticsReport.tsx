@@ -10,6 +10,7 @@ type Report={
   daily:{day:string;creditedViews:number}[];
   topVideos:{id:string;title:string;creditedViews:number}[];
   quality:{overall:Quality;durationBands:(Quality&{band:string})[]};
+  retention?:{sampleSessions:number;sampleLimited:boolean;durationSeconds:number;averageCoveragePercent:number|null;points:{percent:number;coveragePercent:number}[]}|null;
   recommendationSignal?:{mode:string;sufficient:boolean;minimumPairs:number}|null;
 };
 const fmt=(n:number)=>n.toLocaleString('ru-RU',{maximumFractionDigits:1});
@@ -51,6 +52,21 @@ export function AnalyticsReport({endpoint,title='Аналитика за пер�
         <text x="0" y="156" fontSize="12" fill="currentColor">{report.daily[0]?.day}</text><text x="640" y="156" textAnchor="end" fontSize="12" fill="currentColor">{report.daily.at(-1)?.day}</text>
       </svg>
       <details><summary>Числа по дням</summary><div className="table-wrap"><table><thead><tr><th>Дата UTC</th><th>Просмотры</th></tr></thead><tbody>{report.daily.map(d=><tr key={d.day}><td>{d.day}</td><td>{fmt(d.creditedViews)}</td></tr>)}</tbody></table></div></details>
+      {report.retention&&<section>
+        <h3>Удержание: покрытие участков видео</h3>
+        {report.retention.sampleSessions===0?<p>Нет измеренных сессий за период. Старые просмотры не содержат данных по участкам.</p>:<>
+          <div className="stat-grid"><Stat n={percent(report.retention.averageCoveragePercent)} label="Средняя доля покрытой длительности"/><Stat n={report.retention.sampleSessions} label="Измеренные сессии"/></div>
+          <svg viewBox="0 0 640 180" width="100%" role="img" aria-label="Средняя доля просмотренного участка по позиции видео">
+            {[0,25,50,75,100].map(v=><g key={v}><line x1="38" x2="630" y1={150-v*1.35} y2={150-v*1.35} stroke="currentColor" opacity=".18"/><text x="32" y={154-v*1.35} textAnchor="end" fontSize="11" fill="currentColor">{v}%</text></g>)}
+            <polyline fill="none" stroke="currentColor" strokeWidth="2" points={report.retention.points.map((p,i)=>(38+(i+.5)*592/100)+','+(150-p.coveragePercent*1.35)).join(' ')}/>
+            <text x="38" y="171" fontSize="11" fill="currentColor">0:00</text><text x="630" y="171" textAnchor="end" fontSize="11" fill="currentColor">{time(report.retention.durationSeconds)}</text>
+          </svg>
+          <details><summary>Числа по участкам</summary><div className="table-wrap"><table><thead><tr><th>Конец участка</th><th>Среднее покрытие</th></tr></thead><tbody>{report.retention.points.map(p=><tr key={p.percent}><td>{time(report.retention!.durationSeconds*p.percent/100)}</td><td>{percent(p.coveragePercent)}</td></tr>)}</tbody></table></div></details>
+          {report.retention.sampleSessions<20&&<p>Малая выборка: выводы предварительные.</p>}
+          {report.retention.sampleLimited&&<p>Показаны последние 5000 измеренных сессий периода.</p>}
+          <p>Каждая точка — средняя доля покрытого участка среди измеренных сессий, включая незачтённые. Перемотка не добавляет покрытие, повтор участка не увеличивает его. Это оценка по данным плеера, не точное число зрителей, покинувших видео.</p>
+        </>}
+      </section>}
       <h3>Просматриваемость по длительности</h3>
       <div className="table-wrap"><table><thead><tr><th>Длительность видео</th><th>Средний %</th><th>Среднее время</th><th>Выборка</th></tr></thead><tbody>{report.quality.durationBands.map(b=><tr key={b.band}><td>{bands[b.band]??b.band}</td><td>{percent(b.averagePercentageViewed)}</td><td>{time(b.averageWatchSeconds)}</td><td>{b.viewerVideoPairs}</td></tr>)}</tbody></table></div>
       <p>Процент — оценка по времени с ограничением до 100%, а не доля уникальных кадров. Повторные зачтённые сессии одной пары зритель–видео усредняются. Ключи зрителей приблизительны; выборка может меняться при обновлении сессий.</p>

@@ -1,3 +1,4 @@
+import {readRetention} from './retention.ts';
 import type {DatabaseSync,SQLInputValue} from 'node:sqlite';
 import {inTransaction} from '../../database/transaction.ts';
 import type {QualitySample,QualityBand} from './quality.ts';
@@ -48,7 +49,7 @@ export function createReportingRepository(db:DatabaseSync):ReportingRepository {
           const row=qualityRows.find(r=>r.band===band);
           return {band,viewerVideoPairs:row?.viewerVideoPairs??0,creditedSessions:row?.creditedSessions??0,averageWatchSeconds:row?.averageWatchSeconds??null,averagePercentageViewed:row?.averagePercentageViewed??null};
         }) as QualityBand[];
-        return {credits,sessions,dailyCredits,dailySessions,topVideos,quality:{overall,durationBands}};
+        return {credits,sessions,dailyCredits,dailySessions,topVideos,quality:{overall,durationBands},retention:scope.videoId===undefined?null:readRetention(db,scope.videoId,period)};
       });
     }
   };
