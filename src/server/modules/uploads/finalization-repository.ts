@@ -19,7 +19,7 @@ export function createFinalizationRepository({db,now,uid,notify,setVideoTags}:Pi
     begin(row:UploadSession,p:FinalizationPlan){
       inTransaction(db,'write',()=>{
         quota(row.user_id);
-        const changed=db.prepare("UPDATE upload_sessions SET status='assembling',updated_at=?,error=NULL WHERE id=? AND user_id=? AND status='uploading'").run(now(),row.id,row.user_id);
+        const changed=db.prepare("UPDATE upload_sessions SET status='assembling',received_bytes=?,updated_at=?,error=NULL WHERE id=? AND user_id=? AND status='uploading'").run(row.file_size,now(),row.id,row.user_id);
         if(Number(changed.changes)!==1)throw new UploadSessionError(409,'Состояние загрузки изменилось');
         db.prepare('INSERT INTO upload_finalizations(session_id,video_id,job_id,video_name,thumb_name,created_at) VALUES (?,?,?,?,?,?)').run(p.session_id,p.video_id,p.job_id,p.video_name,p.thumb_name,p.created_at);
       });
