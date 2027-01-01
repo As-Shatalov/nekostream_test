@@ -29,6 +29,7 @@ JWT_SECRET и PHONE_HASH_SECRET должны различаться; ключ т
 | Команда | Назначение |
 |---|---|
 | `npm test` | Все тесты; автоматическое обнаружение tests/**/*.test.ts |
+| `npm run test:studio` | Прямая загрузка, метаданные, приватность, обложки и очередь ([руководство](CREATOR_STUDIO.md)) |
 | `npm run test:processing` | Очередь, квоты, повторная обработка, отмена и восстановление ([руководство](PROCESSING_QUEUE.md)) |
 | `npm run test:upload-finalization` | Журнал завершения загрузок, восстановление, повторный complete и очередь ([руководство](UPLOAD_FINALIZATION.md)) |
 | `npm run test:upload-sessions` | Сессии загрузок, лимиты, чанки, обложки и очистка ([руководство](UPLOAD_SESSIONS.md)) |

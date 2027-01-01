@@ -1,16 +1,16 @@
 import express, { type Express } from 'express';
 import type { RouteDependencies } from '../../http/route-dependencies.ts';
-import { routeParam, fail, cleanText } from '../../http/helpers.ts';
+import { routeParam, fail } from '../../http/helpers.ts';
 import { z } from 'zod';
-import {assertQueueCapacity,insertQueuedJob,QueueError} from '../processing/repository.ts';
-import { existsSync, rmSync } from 'node:fs';
-import { parseTags, createStudioHelpers } from '../studio/shared.ts';
+import {QueueError} from '../processing/repository.ts';
+import { createStudioHelpers } from '../studio/shared.ts';
 import type { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
-import { looksLikeImage, looksLikeVideo } from '../../file-signatures.ts';
 import { ChunkUploadError } from '../../upload-chunks.ts';
 import { MAX_VIDEO_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES, safeUploadExtension } from './config.ts';
 
+import {createDirectUploadRepository,type IngestActor} from './direct-repository.ts';
+import {createDirectUploadService} from './direct-service.ts';
 import {createFinalizationRepository} from './finalization-repository.ts';
 import {createFinalizationService} from './finalization-service.ts';
 import {createUploadSessionRepository} from './session-repository.ts';
@@ -106,81 +106,14 @@ app.post('/api/studio/upload-sessions/:id/complete',uploadLimit,writeLimit,requi
   }catch(error){sessionFailure(res,error);}
 });
 
-app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota, upload.fields([{ name: 'video', maxCount: 1 }, { name: 'thumbnail', maxCount: 1 }]), (req, res) => {
-  const files = req.files as Record<string, Express.Multer.File[]> | undefined;
-  const videoFile = files?.video?.[0];
-  const thumb = files?.thumbnail?.[0];
-  const cleanup = () => {
-    for (const file of [videoFile, thumb]) if (file?.path && existsSync(file.path)) rmSync(file.path, { force: true });
-  };
-  try {
-    const user = (req as any).user;
-    const data = z.object({
-      title: z.string().min(3).max(140),
-      description: z.string().max(10_000).default(''),
-      category: z.string().min(1).max(40),
-      visibility: z.enum(['public', 'unlisted', 'private']).default('public'),
-      videoUrl: z.string().optional(),
-      tags: z.string().max(1000).optional()
-    }).parse(req.body);
-    const category = assertCategory(data.category);
-    if (videoFile && !looksLikeVideo(videoFile.path)) throw new Error('Содержимое видеофайла не совпадает с допустимым контейнером MP4/WebM/HLS. MIME-подмена не пройдёт.');
-    if (thumb && !looksLikeImage(thumb.path)) throw new Error('Обложка не похожа на JPEG/PNG/WebP');
-
-    let remoteUrl = data.videoUrl?.trim() || '';
-    if (remoteUrl) {
-      const parsed = new URL(remoteUrl);
-      if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('URL видео должен использовать http(s)');
-    }
-    const sourceUrl = videoFile ? storage.publicUrl('uploads',videoFile.filename) : remoteUrl;
-    if (!sourceUrl) throw new Error('Добавь видеофайл или URL');
-
-    const id = uid(); const t = now();
-    const local = !!videoFile;
-    let jobId: string | null = null;
-    let transactionOpen = false;
-    try {
-      db.exec('BEGIN IMMEDIATE');
-      transactionOpen = true;
-      if(local)assertQueueCapacity(db,user.id);
-      db.prepare(`INSERT INTO videos (
-        id,creator_id,title,description,video_url,thumbnail_url,category,visibility,status,published_at,created_at,
-        original_video_url,hls_master_url,processing_progress,processing_stage,updated_at,thumbnail_source
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        id, user.id, cleanText(data.title, 140), cleanText(data.description), sourceUrl,
-        thumb ? storage.publicUrl('uploads',thumb.filename) : '/video-placeholder.svg',
-        category, data.visibility, local ? 'processing' : 'published', t, t,
-        sourceUrl, '', local ? 0 : 100, local ? 'queued' : 'source-only', t, thumb ? 'upload' : 'auto'
-      );
-
-      const tags = parseTags(data.tags, true);
-      setVideoTags(id, tags, 'user');
-
-      if (local) {
-        jobId = uid();
-        insertQueuedJob(db,jobId,id,user.id,t);
-        db.prepare(`INSERT INTO processing_job_events (id,job_id,video_id,event_type,stage,progress,message,created_at) VALUES (?,?,?,?,?,?,?,?)`)
-          .run(uid(), jobId, id, 'queued', 'queued', 0, 'Видео принято и поставлено в очередь', t);
-        notify(user.id, 'video_queued', `«${cleanText(data.title, 140)}» принято и поставлено в очередь обработки.`, { targetType: 'video', targetId: id });
-      } else {
-        const cleanTitle = cleanText(data.title, 140);
-        notify(user.id, 'video_ready', `«${cleanTitle}» опубликовано как внешний источник.`, { targetType: 'video', targetId: id });
-        const followers = db.prepare('SELECT follower_id FROM follows WHERE creator_id=?').all(user.id) as Array<{ follower_id: string }>;
-        for (const follower of followers) {
-          notify(follower.follower_id, 'new_video', `${user.display_name} (@${user.username}) выпустил «${cleanTitle}».`, { actorId: user.id, targetType: 'video', targetId: id });
-        }
-      }
-      db.exec('COMMIT');
-      transactionOpen = false;
-    } catch (error) {
-      if (transactionOpen) db.exec('ROLLBACK');
-      throw error;
-    }
-    res.status(201).json({ id, jobId, status: local ? 'processing' : 'published', source: local ? 'local' : 'remote', bytes: videoFile?.size || null });
-  } catch (error) {
-    cleanup();
-    fail(res,error,error instanceof QueueError?error.status:400);
-  }
+const directUpload=createDirectUploadService({repository:createDirectUploadRepository({db,uid,notify,setVideoTags}),storage,now,uid,assertCategory});
+app.post('/api/studio/videos',uploadLimit,writeLimit,requireAuth,queueQuota,upload.fields([{name:'video',maxCount:1},{name:'thumbnail',maxCount:1}]),async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  const files=req.files as Record<string,Express.Multer.File[]>|undefined;
+  try{
+    const result=await directUpload.ingest((req as Request&{user:IngestActor}).user,req.body,files?.video?.[0],files?.thumbnail?.[0]);
+    res.status(201).json(result);
+  }catch(error){fail(res,error,error instanceof QueueError||error instanceof UploadSessionError?error.status:400);}
 });
 return {startCleanup(){
   // Recover before stale cleanup, never enqueue jobs automatically on startup.
