@@ -1,3 +1,4 @@
+import {createReportBudgetMiddleware} from './modules/analytics/budget.ts';
 import express from 'express';
 import { getLocalStorage } from './storage.ts';
 import { readServerConfig, readAppVersion } from './config.ts';
@@ -122,13 +123,14 @@ registerStreamsRoutes(app, { db, requireAuth, writeLimit, now, uid });
 
 const {startCleanup: startUploadCleanup} = registerUploadsRoutes(app, { db,requireAuth,writeLimit,uploadLimit,uploadChunkLimit,storage,now,uid,notify,setVideoTags });
 
+const analyticsLimit=createReportBudgetMiddleware();
 const analyticsService=createAnalyticsService(createAnalyticsRepository(db));
-registerAnalyticsRoutes(app,{requireAuth,requireRole,reporting:createReportingService(createReportingRepository(db))});
+registerAnalyticsRoutes(app,{requireAuth,requireRole,analyticsLimit,reporting:createReportingService(createReportingRepository(db))});
 const processingService=createProcessingService({queue:createProcessingRepository(db,now,uid),now,uid,notify,audit,sourceExists:url=>existsSync(storage.localPathFromUrl('uploads',url)),signalCancel:signalTranscodeCancel});
 const studioService=createStudioService({repository:createStudioRepository({db,hydrateVideo,setVideoTags}),processing:processingService,now,assertCategory:createStudioHelpers({db}).assertCategory,
   sourceSize:url=>{try{const stat=statSync(storage.localPathFromUrl('uploads',url));return stat.isFile()?stat.size:null;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return null;throw error;}},
   generate:createVideoThumbnailCandidate});
-registerStudioRoutes(app, { analyticsService,studioService,requireAuth,writeLimit,uploadLimit,getTranscoderRuntimeInfo,processingService });
+registerStudioRoutes(app, { analyticsLimit,analyticsService,studioService,requireAuth,writeLimit,uploadLimit,getTranscoderRuntimeInfo,processingService });
 
 registerBugsRoutes(app, { db,requireAuth,bugReportLimit,storage,now,uid,notify,appVersion:APP_VERSION });
 
