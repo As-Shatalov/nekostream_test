@@ -7,7 +7,7 @@ export type QualityBand=QualitySample&{band:DurationBand};
 export type QualityReport={overall:QualitySample;durationBands:QualityBand[]};
 export function recommendationWatchSignal(sample:QualitySample){
   const sufficient=sample.viewerVideoPairs>=MIN_QUALITY_PAIRS&&sample.averageWatchSeconds!==null&&sample.averagePercentageViewed!==null;
-  return {version:'watch-quality-v1' as const,mode:'shadow' as const,minimumPairs:MIN_QUALITY_PAIRS,sufficient,
+  return {version:'watch-quality-v1' as const,mode:'offline-preview' as const,minimumPairs:MIN_QUALITY_PAIRS,sufficient,
     averageWatchSeconds:sufficient?sample.averageWatchSeconds:null,
     averagePercentageViewed:sufficient?sample.averagePercentageViewed:null};
 }
