@@ -127,7 +127,7 @@ const {startCleanup: startUploadCleanup} = registerUploadsRoutes(app, { db,requi
 
 const analyticsLimit=createReportBudgetMiddleware();
 const analyticsService=createAnalyticsService(createAnalyticsRepository(db));
-registerAnalyticsRoutes(app,{requireAuth,requireRole,analyticsLimit,reporting:createReportingService(createReportingRepository(db))});
+registerAnalyticsRoutes(app,{requireAuth,requireRole,analyticsLimit,reporting:createReportingService(createReportingRepository(db,undefined,discoveryConfig))});
 registerTrafficRoutes(app,{optionalUser,collector:createTrafficCollector(db,discoveryConfig)});
 const processingService=createProcessingService({queue:createProcessingRepository(db,now,uid),now,uid,notify,audit,sourceExists:url=>existsSync(storage.localPathFromUrl('uploads',url)),signalCancel:signalTranscodeCancel});
 const studioService=createStudioService({repository:createStudioRepository({db,hydrateVideo,setVideoTags}),processing:processingService,now,assertCategory:createStudioHelpers({db}).assertCategory,
