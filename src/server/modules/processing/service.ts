@@ -61,7 +61,9 @@ export function createProcessingService({queue,now,uid,notify,audit,sourceExists
         return {ok:true as const,status:job.status==='queued'?'cancelled' as const:'cancelling' as const};
       });
       // Runtime signal only after durable commit. The worker also polls the flag.
-      if(result.status==='cancelling')signalCancel(id);
+      if(result.status==='cancelling'){
+        try{signalCancel(id);}catch(error){console.error('[queue] Не удалось передать сигнал отмены:',error);}
+      }
       return result;
     }
   };
