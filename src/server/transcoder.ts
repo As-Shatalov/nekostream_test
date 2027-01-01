@@ -3,6 +3,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { db, now, notify, uid } from './db.ts';
+import { createProcessingRepository,type ClaimedJob } from './modules/processing/repository.ts';
 import { getLocalStorage } from './storage.ts';
 
 const storage = getLocalStorage();
@@ -19,7 +20,8 @@ const x264Preset = process.env.X264_PRESET || 'veryfast';
 const THUMBNAIL_RATIOS = [0.08, 0.28, 0.5, 0.72, 0.9];
 
 type Probe = { width: number; height: number; duration: number; fps: number };
-type Job = { id: string; video_id: string; creator_id: string; attempts: number };
+type Job=ClaimedJob;
+const processingQueue=createProcessingRepository(db,now,uid);
 type EncoderKind = 'gpu' | 'cpu';
 type EncoderProfile = {
   id: 'h264_nvenc' | 'h264_qsv' | 'h264_amf' | 'libx264';
@@ -257,15 +259,8 @@ function isCancelRequested(jobId: string) {
   return !row || row.status === 'cancelled' || Number(row.cancel_requested || 0) === 1;
 }
 
-export function requestTranscodeCancel(jobId: string) {
-  const row = db.prepare('SELECT video_id,status FROM processing_jobs WHERE id=?').get(jobId) as any;
-  if (!row) return false;
-  if (!['queued', 'processing'].includes(String(row.status))) return false;
-
-  db.prepare('UPDATE processing_jobs SET cancel_requested=1 WHERE id=?').run(jobId);
-  addJobEvent(jobId, row.video_id, 'cancel_requested', 'cancel-requested', 0, 'Пользователь запросил отмену обработки');
+export function signalTranscodeCancel(jobId:string){
   activeChildren.get(jobId)?.kill();
-  return true;
 }
 
 function variantGeometry(probeInfo: Probe, preset: VariantPreset) {
@@ -566,29 +561,8 @@ async function processJob(job: Job, workerId: string) {
   }
 }
 
-function claimNext(workerId: string, lastCreatorId: string | null): Job | null {
-  db.exec('BEGIN IMMEDIATE');
-  try {
-    const row = db.prepare(`
-      SELECT pj.id,pj.video_id,pj.creator_id,pj.attempts
-      FROM processing_jobs pj
-      WHERE pj.status='queued' AND pj.cancel_requested=0
-      ORDER BY
-        (SELECT COUNT(*) FROM processing_jobs active WHERE active.creator_id=pj.creator_id AND active.status='processing') ASC,
-        CASE WHEN ? IS NOT NULL AND pj.creator_id=? THEN 1 ELSE 0 END ASC,
-        pj.priority DESC,
-        pj.queued_at ASC
-      LIMIT 1
-    `).get(lastCreatorId, lastCreatorId) as any;
-    if (!row) { db.exec('COMMIT'); return null; }
-    const changed = db.prepare(`UPDATE processing_jobs SET status='processing',stage='starting',progress=0,attempts=attempts+1,worker_id=?,started_at=?,completed_at=NULL,error=NULL,technical_error='' WHERE id=? AND status='queued'`)
-      .run(workerId, now(), row.id) as any;
-    db.exec('COMMIT');
-    return Number(changed.changes || 0) === 1 ? row as Job : null;
-  } catch (error) {
-    db.exec('ROLLBACK');
-    throw error;
-  }
+function claimNext(workerId:string,lastCreatorId:string|null):Job|null {
+  return processingQueue.claim(workerId,lastCreatorId);
 }
 
 function markCancelled(job: Job) {
