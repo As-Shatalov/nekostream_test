@@ -22,7 +22,7 @@ export function rankRecommendations(videos:readonly Video[],context:Personalizat
 
 /** Offline experiment only: the caller must provide a reference from matching
  * duration/category and eligible discovery context, excluding this video.
- * No reference has yet been collected or validated. Never call in live feed. */
+ * Comparison cohorts are preliminary, not validated ranking baselines. Never call in live feed. */
 export function previewWatchQualityAdjustment(sample:QualitySample,reference:QualitySample,settings:{absoluteWeight:number;maxAdjustment:number}={absoluteWeight:.5,maxAdjustment:.25}):number{
   const valid=(x:QualitySample,min:number)=>Number.isInteger(x.viewerVideoPairs)&&x.viewerVideoPairs>=min
     && x.averageWatchSeconds!==null&&Number.isFinite(x.averageWatchSeconds)&&x.averageWatchSeconds>=0
