@@ -41,7 +41,7 @@ export function AnalyticsReport({endpoint,title='Аналитика за пер�
         <Stat n={report.summary.distinctViewerKeys} label="Различные ключи зрителей"/>
         <Stat n={time(report.summary.watchSecondsForStartedSessions)} label="Время сессий, начатых за период"/>
         <Stat n={percent(report.quality.overall.averagePercentageViewed)} label="Оценка среднего % просмотра"/>
-        <Stat n={time(report.quality.overall.averageWatchSeconds)} label="Среднее время (зачтённые сессии)"/>
+        <Stat n={time(report.quality.overall.averageWatchSeconds)} label="Среднее время на пару зритель–видео"/>
         <Stat n={report.quality.overall.viewerVideoPairs} label="Пар зритель–видео в выборке"/>
       </div>
       <h3>Динамика зачтённых просмотров</h3>
@@ -54,7 +54,7 @@ export function AnalyticsReport({endpoint,title='Аналитика за пер�
       <h3>Просматриваемость по длительности</h3>
       <div className="table-wrap"><table><thead><tr><th>Длительность видео</th><th>Средний %</th><th>Среднее время</th><th>Выборка</th></tr></thead><tbody>{report.quality.durationBands.map(b=><tr key={b.band}><td>{bands[b.band]??b.band}</td><td>{percent(b.averagePercentageViewed)}</td><td>{time(b.averageWatchSeconds)}</td><td>{b.viewerVideoPairs}</td></tr>)}</tbody></table></div>
       <p>Процент — оценка по времени с ограничением до 100%, а не доля уникальных кадров. Повторные зачтённые сессии одной пары зритель–видео усредняются. Ключи зрителей приблизительны; выборка может меняться при обновлении сессий.</p>
-      {report.recommendationSignal&&<p><strong>Сигнал рекомендаций:</strong> {report.recommendationSignal.sufficient?'Достаточно наблюдений для экспериментальной оценки.':'Недостаточно данных (нужно не менее '+report.recommendationSignal.minimumPairs+' пар).'} Влияние на выдачу отключено.</p>}
+      {report.recommendationSignal&&<p><strong>Сигнал рекомендаций:</strong> {report.recommendationSignal.sufficient?'Минимальная выборка собрана; для эксперимента ещё требуется сопоставимый эталон.':'Недостаточно данных (нужно не менее '+report.recommendationSignal.minimumPairs+' пар).'} Влияние на выдачу отключено.</p>}
       {showTop&&<><h3>Популярные видео</h3>{report.topVideos.length?<div className="table-wrap"><table><thead><tr><th>Видео</th><th>Просмотры</th></tr></thead><tbody>{report.topVideos.map(v=><tr key={v.id}><td><Link to={'/studio/videos/'+encodeURIComponent(v.id)+'/analytics'}>{v.title}</Link></td><td>{fmt(v.creditedViews)}</td></tr>)}</tbody></table></div>:<p>Пока нет зачтённых просмотров.</p>}</>}
     </>}
   </section>;
