@@ -2,19 +2,15 @@ import type { Express } from 'express';
 import type { RouteDependencies } from '../../http/route-dependencies.ts';
 import { routeParam, fail, cleanText } from '../../http/helpers.ts';
 import { z } from 'zod';
+import { QueueError } from '../processing/repository.ts';
 import { existsSync, rmSync, statSync } from 'node:fs';
 import { videoSelect } from '../../http/video-query.ts';
 import { parseTags, createStudioHelpers } from '../studio/shared.ts';
 
-export function registerStudioRoutes(app:Express,deps:Pick<RouteDependencies,'db'|'requireAuth'|'writeLimit'|'uploadLimit'|'storage'|'now'|'uid'|'notify'|'hydrateVideo'|'setVideoTags'|'createVideoThumbnailCandidate'|'getTranscoderRuntimeInfo'|'requestTranscodeCancel'|'analyticsService'>) {
-const {db,requireAuth,writeLimit,uploadLimit,storage,now,uid,notify,hydrateVideo,setVideoTags,createVideoThumbnailCandidate,getTranscoderRuntimeInfo,requestTranscodeCancel,analyticsService}=deps;
-const {assertCategory,queueQuota}=createStudioHelpers({db});
-function studioJob(videoId: string) {
-  const job = db.prepare(`SELECT id,status,stage,progress,error,technical_error,encoder_name,encoder_kind,fallback_used,cancel_requested,attempts,queued_at,started_at,completed_at FROM processing_jobs WHERE video_id=?`).get(videoId) as any;
-  if (!job) return null;
-  const history = db.prepare(`SELECT id,event_type,stage,progress,message,created_at FROM processing_job_events WHERE job_id=? ORDER BY created_at DESC LIMIT 40`).all(job.id) as any[];
-  return { ...job, history: history.reverse() };
-}
+export function registerStudioRoutes(app:Express,deps:Pick<RouteDependencies,'db'|'requireAuth'|'writeLimit'|'uploadLimit'|'storage'|'now'|'uid'|'notify'|'hydrateVideo'|'setVideoTags'|'createVideoThumbnailCandidate'|'getTranscoderRuntimeInfo'|'processingService'|'analyticsService'>) {
+const {db,requireAuth,writeLimit,uploadLimit,storage,now,uid,notify,hydrateVideo,setVideoTags,createVideoThumbnailCandidate,getTranscoderRuntimeInfo,processingService,analyticsService}=deps;
+const {assertCategory}=createStudioHelpers({db});
+const studioJob=processingService.detail;
 
 app.get('/api/studio/videos', requireAuth, (req, res) => {
   const rows = db.prepare(`${videoSelect}
@@ -22,9 +18,7 @@ app.get('/api/studio/videos', requireAuth, (req, res) => {
     WHERE v.creator_id=? ORDER BY v.created_at DESC`).all((req as any).user.id) as any[];
   const videos = rows.map(video => {
     const job = studioJob(video.id);
-    const queuePosition = job?.status === 'queued'
-      ? Number((db.prepare(`SELECT COUNT(*) c FROM processing_jobs WHERE status='queued' AND (priority>? OR (priority=? AND queued_at<?))`).get(0, 0, job.queued_at) as any).c || 0) + 1
-      : null;
+    const queuePosition = processingService.position(video.id);
     const thumbnailCandidates = db.prepare(`SELECT id,time_seconds,url,kind,created_at FROM video_thumbnail_candidates WHERE video_id=? ORDER BY time_seconds ASC`).all(video.id);
     return { ...hydrateVideo(video), job, queuePosition, thumbnailCandidates };
   });
@@ -73,66 +67,16 @@ app.patch('/api/studio/videos/:id/thumbnail', writeLimit, requireAuth, (req, res
   } catch (error) { fail(res, error); }
 });
 
-app.post('/api/studio/processing/:id/cancel', writeLimit, requireAuth, (req, res) => {
-  const user = (req as any).user;
-  const jobId = routeParam(req, 'id');
-  const job = db.prepare(`SELECT pj.*,v.title,v.moderation_state FROM processing_jobs pj JOIN videos v ON v.id=pj.video_id WHERE pj.id=? AND pj.creator_id=?`).get(jobId, user.id) as any;
-  if (!job) return res.status(404).json({ error: 'Задание не найдено' });
-  if (!['queued', 'processing'].includes(String(job.status))) return res.status(409).json({ error: 'Это задание уже нельзя отменить' });
-
-  if (job.status === 'queued') {
-    const stamp = now();
-    db.prepare(`UPDATE processing_jobs SET status='cancelled',stage='cancelled',cancel_requested=0,completed_at=?,worker_id=NULL WHERE id=?`).run(stamp, job.id);
-    const finalStatus = String(job.moderation_state || 'active') === 'removed' ? 'blocked' : 'published';
-    db.prepare(`UPDATE videos SET video_url=original_video_url,status=?,processing_stage='cancelled',processing_error=NULL,updated_at=? WHERE id=?`).run(finalStatus, stamp, job.video_id);
-    db.prepare(`INSERT INTO processing_job_events (id,job_id,video_id,event_type,stage,progress,message,created_at) VALUES (?,?,?,?,?,?,?,?)`)
-      .run(uid(), job.id, job.video_id, 'cancelled', 'cancelled', Number(job.progress || 0), 'Задание отменено до запуска FFmpeg', stamp);
-    notify(user.id, 'processing_warning', `Обработка «${job.title}» отменена. Исходник сохранён.`, { targetType: 'video', targetId: job.video_id });
-    return res.json({ ok: true, status: 'cancelled' });
-  }
-
-  requestTranscodeCancel(job.id);
-  res.status(202).json({ ok: true, status: 'cancelling' });
+app.post('/api/studio/processing/:id/cancel',writeLimit,requireAuth,(req,res)=>{
+  try{
+    const result=processingService.cancel(routeParam(req,'id'),(req as any).user);
+    res.status(result.status==='cancelling'?202:200).json(result);
+  }catch(error){fail(res,error,error instanceof QueueError?error.status:400);}
 });
 
-app.post('/api/studio/videos/:id/reprocess', uploadLimit, writeLimit, requireAuth, queueQuota, (req, res) => {
-  try {
-    const user = (req as any).user;
-    const video = db.prepare('SELECT * FROM videos WHERE id=? AND creator_id=?').get(routeParam(req, 'id'), user.id) as any;
-    if (!video) return res.status(404).json({ error: 'Видео не найдено' });
-    const source = String(video.original_video_url || video.video_url || '');
-    if (!source.startsWith('/uploads/')) return res.status(400).json({ error: 'Повторная обработка доступна только для локально загруженного исходника' });
-    const sourcePath = storage.localPathFromUrl('uploads',source);
-    if (!existsSync(sourcePath)) return res.status(409).json({ error: 'Исходный файл больше не найден в uploads' });
-
-    const existing = db.prepare('SELECT * FROM processing_jobs WHERE video_id=?').get(video.id) as any;
-    if (existing && ['queued', 'processing'].includes(existing.status)) return res.status(409).json({ error: 'Видео уже находится в очереди или обрабатывается' });
-
-    const queuedAt = now();
-    let jobId = existing?.id || uid();
-    db.exec('BEGIN IMMEDIATE');
-    try {
-      if (existing) {
-        db.prepare(`UPDATE processing_jobs SET status='queued',stage='queued',progress=0,error=NULL,technical_error='',encoder_name='',encoder_kind='',fallback_used=0,cancel_requested=0,worker_id=NULL,started_at=NULL,completed_at=NULL,queued_at=? WHERE id=?`)
-          .run(queuedAt, existing.id);
-        db.prepare(`INSERT INTO processing_job_events (id,job_id,video_id,event_type,stage,progress,message,created_at) VALUES (?,?,?,?,?,?,?,?)`)
-          .run(uid(), existing.id, video.id, 'retry', 'queued', 0, 'Автор повторно поставил видео в очередь', queuedAt);
-      } else {
-        db.prepare(`INSERT INTO processing_jobs (id,video_id,creator_id,type,status,stage,progress,priority,attempts,queued_at) VALUES (?,?,?,'transcode','queued','queued',0,0,0,?)`)
-          .run(jobId, video.id, user.id, queuedAt);
-        db.prepare(`INSERT INTO processing_job_events (id,job_id,video_id,event_type,stage,progress,message,created_at) VALUES (?,?,?,?,?,?,?,?)`)
-          .run(uid(), jobId, video.id, 'retry', 'queued', 0, 'Автор поставил видео в очередь повторной обработки', queuedAt);
-      }
-      db.prepare(`UPDATE videos SET original_video_url=?,status='processing',processing_stage='queued',processing_progress=0,processing_error=NULL,updated_at=? WHERE id=?`)
-        .run(source, queuedAt, video.id);
-      notify(user.id, 'video_queued', `«${video.title}» повторно поставлено в очередь обработки.`, { targetType: 'video', targetId: video.id });
-      db.exec('COMMIT');
-    } catch (error) {
-      db.exec('ROLLBACK');
-      throw error;
-    }
-    res.status(202).json({ ok: true, jobId });
-  } catch (error) { fail(res, error); }
+app.post('/api/studio/videos/:id/reprocess',uploadLimit,writeLimit,requireAuth,(req,res)=>{
+  try{res.status(202).json(processingService.reprocess(routeParam(req,'id'),(req as any).user));}
+  catch(error){fail(res,error,error instanceof QueueError?error.status:400);}
 });
 
 app.get('/api/studio/videos/:id/status', requireAuth, (req, res) => {
@@ -149,9 +93,7 @@ app.get('/api/studio/videos/:id/status', requireAuth, (req, res) => {
   }
   const job = studioJob(video.id);
   const variants = db.prepare('SELECT height,width,bitrate,url FROM video_variants WHERE video_id=? ORDER BY height DESC').all(video.id);
-  const queuePosition = job?.status === 'queued'
-    ? Number((db.prepare(`SELECT COUNT(*) c FROM processing_jobs WHERE status='queued' AND queued_at<?`).get(job.queued_at) as any).c || 0) + 1
-    : null;
+  const queuePosition = processingService.position(video.id);
   const ready = video.status === 'published' && (local ? stored === true : true);
   res.json({ ...video, source: local ? 'local' : 'remote', stored, fileBytes, ready, job, variants, queuePosition });
 });
