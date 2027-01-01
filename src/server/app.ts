@@ -44,9 +44,12 @@ import { createProfileService } from './modules/profile/service.ts';
 import { registerProfileRoutes } from './modules/profile/routes.ts';
 import { registerNotificationsRoutes } from './modules/notifications/routes.ts';
 import { registerUploadsRoutes } from './modules/uploads/routes.ts';
-import { existsSync } from 'node:fs';
+import { existsSync, statSync } from 'node:fs';
 import { createProcessingRepository } from './modules/processing/repository.ts';
 import { createProcessingService } from './modules/processing/service.ts';
+import { createStudioRepository } from './modules/studio/repository.ts';
+import { createStudioService } from './modules/studio/service.ts';
+import { createStudioHelpers } from './modules/studio/shared.ts';
 import { registerStudioRoutes } from './modules/studio/routes.ts';
 import { registerBugsRoutes } from './modules/bugs/routes.ts';
 import { registerModerationRoutes } from './modules/moderation/routes.ts';
@@ -118,7 +121,10 @@ const {startCleanup: startUploadCleanup} = registerUploadsRoutes(app, { db,requi
 
 const analyticsService=createAnalyticsService(createAnalyticsRepository(db));
 const processingService=createProcessingService({queue:createProcessingRepository(db,now,uid),now,uid,notify,audit,sourceExists:url=>existsSync(storage.localPathFromUrl('uploads',url)),signalCancel:signalTranscodeCancel});
-registerStudioRoutes(app, { analyticsService, db,requireAuth,writeLimit,uploadLimit,storage,now,uid,notify,hydrateVideo,setVideoTags,createVideoThumbnailCandidate,getTranscoderRuntimeInfo,processingService });
+const studioService=createStudioService({repository:createStudioRepository({db,hydrateVideo,setVideoTags}),processing:processingService,now,assertCategory:createStudioHelpers({db}).assertCategory,
+  sourceSize:url=>{try{const stat=statSync(storage.localPathFromUrl('uploads',url));return stat.isFile()?stat.size:null;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return null;throw error;}},
+  generate:createVideoThumbnailCandidate});
+registerStudioRoutes(app, { analyticsService,studioService,requireAuth,writeLimit,uploadLimit,getTranscoderRuntimeInfo,processingService });
 
 registerBugsRoutes(app, { db,requireAuth,bugReportLimit,storage,now,uid,notify,appVersion:APP_VERSION });
 
