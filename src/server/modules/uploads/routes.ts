@@ -2,6 +2,7 @@ import express, { type Express } from 'express';
 import type { RouteDependencies } from '../../http/route-dependencies.ts';
 import { routeParam, fail, cleanText } from '../../http/helpers.ts';
 import { z } from 'zod';
+import {assertQueueCapacity,insertQueuedJob,QueueError} from '../processing/repository.ts';
 import { existsSync, rmSync } from 'node:fs';
 import { parseTags, createStudioHelpers } from '../studio/shared.ts';
 import type { Request, Response, NextFunction } from 'express';
@@ -141,6 +142,7 @@ app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota,
     try {
       db.exec('BEGIN IMMEDIATE');
       transactionOpen = true;
+      if(local)assertQueueCapacity(db,user.id);
       db.prepare(`INSERT INTO videos (
         id,creator_id,title,description,video_url,thumbnail_url,category,visibility,status,published_at,created_at,
         original_video_url,hls_master_url,processing_progress,processing_stage,updated_at,thumbnail_source
@@ -156,8 +158,7 @@ app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota,
 
       if (local) {
         jobId = uid();
-        db.prepare(`INSERT INTO processing_jobs (id,video_id,creator_id,type,status,stage,progress,priority,attempts,queued_at) VALUES (?,?,?,'transcode','queued','queued',0,0,0,?)`)
-          .run(jobId, id, user.id, t);
+        insertQueuedJob(db,jobId,id,user.id,t);
         db.prepare(`INSERT INTO processing_job_events (id,job_id,video_id,event_type,stage,progress,message,created_at) VALUES (?,?,?,?,?,?,?,?)`)
           .run(uid(), jobId, id, 'queued', 'queued', 0, 'Видео принято и поставлено в очередь', t);
         notify(user.id, 'video_queued', `«${cleanText(data.title, 140)}» принято и поставлено в очередь обработки.`, { targetType: 'video', targetId: id });
@@ -178,7 +179,7 @@ app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota,
     res.status(201).json({ id, jobId, status: local ? 'processing' : 'published', source: local ? 'local' : 'remote', bytes: videoFile?.size || null });
   } catch (error) {
     cleanup();
-    fail(res, error);
+    fail(res,error,error instanceof QueueError?error.status:400);
   }
 });
 return {startCleanup(){
