@@ -21,7 +21,7 @@ export function VideoPlayer({
 }) {
   const ref = useRef<HTMLVideoElement>(null);
   const hlsRef = useRef<Hls | null>(null);
-  const session = useRef(crypto.randomUUID());
+  const session = useRef('');
   const watchedSeconds = useRef(0);
   const coverage = useRef<ReturnType<typeof createCoverageTracker>|null>(null);
   const requestBudget=useRef<ReturnType<typeof createProgressBudget>|null>(null);
