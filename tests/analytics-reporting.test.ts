@@ -95,3 +95,52 @@ test('different periods include older credits and keep current public counter se
     assert.equal(f.db.prepare("SELECT views FROM videos WHERE id='a'").get()?.views,999);
   }finally{f.db.close();}
 });
+
+test('watch quality uses one equally weighted viewer-video pair and the same credited cohort',()=>{
+  const f=fixture();try{
+    f.session('repeat-1','a','key1',t('2026-02-23'),t('2026-02-23'),20,.2);
+    f.session('repeat-2','a','key1',t('2026-02-24'),t('2026-02-24'),100,1);
+    f.session('second-key','a','key2',t('2026-02-24'),t('2026-02-24'),140,1);
+    f.session('other-video','b','key1',t('2026-02-24'),t('2026-02-24'),40,.4);
+    f.session('uncounted','a','key3',t('2026-02-25'),null,95,.95);
+    f.session('empty-key','a','',t('2026-02-25'),t('2026-02-25'),100,1);
+    f.session('unknown-duration','unknown','key3',t('2026-02-25'),t('2026-02-25'),50,0);
+    const video=f.service.report({ownerId:'owner',videoId:'a'},7)!;
+    assert.deepEqual(video.quality.overall,{viewerVideoPairs:2,creditedSessions:3,averageWatchSeconds:100,averagePercentageViewed:80});
+    assert.equal(video.recommendationSignal?.sufficient,false);
+    assert.equal(video.recommendationSignal?.averagePercentageViewed,null);
+    assert.equal(video.quality.durationBands.find(b=>b.band==='1_to_5min')?.viewerVideoPairs,2);
+    const channel=f.service.report({ownerId:'owner'},7)!;
+    assert.equal(channel.quality.overall.viewerVideoPairs,3);
+    assert.equal(channel.quality.overall.creditedSessions,4);
+    assert.ok(Math.abs(channel.quality.overall.averagePercentageViewed!-200/3)<1e-10);
+    assert.equal(channel.recommendationSignal,null);
+  }finally{f.db.close();}
+});
+test('quality sample requires enough distinct pairs; empty data is unknown',()=>{
+  const f=fixture();try{
+    assert.equal(f.service.report({ownerId:'owner'},7)?.quality.overall.averagePercentageViewed,null);
+    for(let i=0;i<19;i++)f.session('q'+i,'a','k'+i,t('2026-02-23'),t('2026-02-23'),50,.5);
+    assert.equal(f.service.report({ownerId:'owner',videoId:'a'},7)?.recommendationSignal?.sufficient,false);
+    f.session('q19','a','k19',t('2026-02-23'),t('2026-02-23'),50,.5);
+    const signal=f.service.report({ownerId:'owner',videoId:'a'},7)?.recommendationSignal;
+    assert.deepEqual(signal,{version:'watch-quality-v1',mode:'shadow',minimumPairs:20,sufficient:true,averageWatchSeconds:50,averagePercentageViewed:50});
+  }finally{f.db.close();}
+});
+test('platform report shares definitions, deduplicates audience across owners and returns no video titles',()=>{
+  const f=fixture();try{
+    f.session('local','a','same',t('2026-02-23'),t('2026-02-23'),20,.2);
+    f.session('other','foreign','same',t('2026-02-23'),t('2026-02-23'),80,.8);
+    const author=f.service.report({ownerId:'owner'},7)!;
+    const platform=f.service.report({platform:true},7)!;
+    assert.equal(author.summary.creditedViews,1);
+    assert.equal(platform.scope.kind,'platform');
+    assert.equal(platform.summary.creditedViews,2);
+    assert.equal(platform.summary.distinctViewerKeys,1);
+    assert.equal(platform.quality.overall.viewerVideoPairs,2);
+    assert.equal(platform.quality.overall.averagePercentageViewed,50);
+    assert.deepEqual(platform.topVideos,[]);
+    assert.equal(platform.recommendationSignal,null);
+    assert.ok(!JSON.stringify(platform).includes('"same"'));
+  }finally{f.db.close();}
+});
