@@ -33,5 +33,5 @@ export function previewWatchQualityAdjustment(sample:QualitySample,reference:Qua
   const absolute=(seconds-baseline)/Math.max(1,seconds+baseline);
   const relative=(sample.averagePercentageViewed!-reference.averagePercentageViewed!)/100;
   const confidence=sample.viewerVideoPairs/(sample.viewerVideoPairs+50);
-  return settings.maxAdjustment*confidence*(absolute*settings.absoluteWeight+relative*(1-settings.absoluteWeight));
+  return settings.maxAdjustment*confidence*(absolute*settings.absoluteWeight+relative*(1-settings.absoluteWeight)) || 0;
 }
