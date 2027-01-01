@@ -1,3 +1,5 @@
+import {registerTrafficRoutes} from './modules/analytics/traffic-routes.ts';
+import {createTrafficCollector} from './modules/analytics/traffic.ts';
 import {createReportBudgetMiddleware} from './modules/analytics/budget.ts';
 import express from 'express';
 import { getLocalStorage } from './storage.ts';
@@ -126,6 +128,7 @@ const {startCleanup: startUploadCleanup} = registerUploadsRoutes(app, { db,requi
 const analyticsLimit=createReportBudgetMiddleware();
 const analyticsService=createAnalyticsService(createAnalyticsRepository(db));
 registerAnalyticsRoutes(app,{requireAuth,requireRole,analyticsLimit,reporting:createReportingService(createReportingRepository(db))});
+registerTrafficRoutes(app,{optionalUser,collector:createTrafficCollector(db,discoveryConfig)});
 const processingService=createProcessingService({queue:createProcessingRepository(db,now,uid),now,uid,notify,audit,sourceExists:url=>existsSync(storage.localPathFromUrl('uploads',url)),signalCancel:signalTranscodeCancel});
 const studioService=createStudioService({repository:createStudioRepository({db,hydrateVideo,setVideoTags}),processing:processingService,now,assertCategory:createStudioHelpers({db}).assertCategory,
   sourceSize:url=>{try{const stat=statSync(storage.localPathFromUrl('uploads',url));return stat.isFile()?stat.size:null;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return null;throw error;}},
