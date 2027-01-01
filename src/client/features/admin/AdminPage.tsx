@@ -6,18 +6,21 @@ import { type User } from '../../types.ts';
 import { SafeThumb, SectionTitle, Stat } from '../../components/common.tsx';
 import { stageLabel } from '../studio/stage-label.ts';
 import { bugDeviceSummary } from '../bugs/device-summary.ts';
+import { AnalyticsReport } from '../analytics/AnalyticsReport.tsx';
 import RegionalAdministration from '../../RegionalAdministration.tsx';
 
 export function AdminPage() {
   const [params, setParams] = useSearchParams();
   const regions = params.get('tab') === 'regions';
+  const analytics = params.get('tab') === 'analytics';
   return <div className="page">
     <SectionTitle icon={<Crown />} title="Администрация" sub="Управление платформой и региональными настройками." />
     <nav className="segmented" aria-label="Разделы администрации">
-      <button type="button" className={!regions ? 'on' : ''} aria-pressed={!regions} onClick={() => setParams({tab:'overview'})}>Общее управление</button>
+      <button type="button" className={!regions && !analytics ? 'on' : ''} aria-pressed={!regions && !analytics} onClick={() => setParams({tab:'overview'})}>Общее управление</button>
       <button type="button" className={regions ? 'on' : ''} aria-pressed={regions} onClick={() => setParams({tab:'regions'})}>Регионы</button>
+      <button type="button" className={analytics ? 'on' : ''} aria-pressed={analytics} onClick={() => setParams({tab:'analytics'})}>Аналитика</button>
     </nav>
-    {regions ? <RegionalAdministration /> : <AdminOverview />}
+    {analytics ? <AnalyticsReport endpoint="/api/admin/analytics/report" title="Аналитика платформы" /> : regions ? <RegionalAdministration /> : <AdminOverview />}
   </div>;
 }
 
