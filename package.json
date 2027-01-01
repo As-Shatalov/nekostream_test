@@ -42,7 +42,8 @@
     "test:engagement": "tsx --test tests/engagement-service.test.ts tests/modular-routes.test.ts",
     "test:collections": "tsx --test tests/collections-service.test.ts tests/playlist-access.test.ts",
     "test:upload-sessions": "tsx --test tests/upload-session-service.test.ts",
-    "test:upload-finalization": "tsx --test tests/upload-finalization.test.ts"
+    "test:upload-finalization": "tsx --test tests/upload-finalization.test.ts",
+    "test:processing": "tsx --test tests/processing-queue.test.ts tests/upload-finalization.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",
