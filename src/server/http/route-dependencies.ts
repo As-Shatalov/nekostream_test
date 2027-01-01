@@ -44,6 +44,6 @@ export type RouteDependencies = {
   slugify: typeof import('../db.ts').slugify;
   createVideoThumbnailCandidate: typeof import('../transcoder.ts').createVideoThumbnailCandidate;
   getTranscoderRuntimeInfo: typeof import('../transcoder.ts').getTranscoderRuntimeInfo;
-  requestTranscodeCancel: typeof import('../transcoder.ts').requestTranscodeCancel;
+  processingService: ReturnType<typeof import('../modules/processing/service.ts').createProcessingService>;
   appVersion: string;
 };
