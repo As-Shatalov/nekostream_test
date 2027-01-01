@@ -57,27 +57,39 @@ export function StudioPage() {
   const [thumbnailVideo, setThumbnailVideo] = useState<VideoT | null>(null);
   const videoInput = useRef<HTMLInputElement | null>(null);
 
-  const load = () => Promise.all([api('/api/studio/analytics'), api('/api/studio/videos'), api('/api/meta/categories'), api('/api/studio/transcoder')]).then(([a, b, meta, transcoder]: any) => {
-    const incomingDefaultTag = meta.defaultTag || 'NekoStream';
-    setAnalytics(a.totals);
-    setVideos(b.videos);
-    setCategories(meta.categories);
-    setTranscoderInfo(transcoder);
-    setDefaultTag(incomingDefaultTag);
+  // Keep the expensive lifetime report off the processing status polling path.
+  const listRequest=useRef<AbortController|null>(null);
+  const load = () => Promise.all([api('/api/studio/videos'),api('/api/meta/categories'),api('/api/studio/transcoder')]).then(([b,meta,transcoder]:any)=>{
+    const incomingDefaultTag=meta.defaultTag||'NekoStream';
+    setVideos(b.videos);setCategories(meta.categories);setTranscoderInfo(transcoder);setDefaultTag(incomingDefaultTag);
     return incomingDefaultTag;
   });
-  useEffect(() => {
-    load()
-      .then(incomingDefaultTag => setTags(current => current === 'NekoStream' ? incomingDefaultTag : current))
-      .catch((e: any) => setNotice(e.message));
-  }, []);
+  useEffect(()=>{
+    const controller=new AbortController();
+    api('/api/studio/analytics',{signal:controller.signal})
+      .then(a=>{if(!controller.signal.aborted)setAnalytics(a.totals);})
+      .catch(()=>{/* Optional legacy summary; period report is independent. */});
+    load().then(incomingDefaultTag=>{if(!controller.signal.aborted)setTags(current=>current==='NekoStream'?incomingDefaultTag:current);})
+      .catch((e:any)=>{if(!controller.signal.aborted)setNotice(e.message);});
+    return ()=>controller.abort();
+  },[]);
   useEffect(() => () => { if (thumbnailPreview) URL.revokeObjectURL(thumbnailPreview); }, [thumbnailPreview]);
-  useEffect(() => {
-    const active = videos.some(v => v.status === 'processing' || v.job?.status === 'queued' || v.job?.status === 'processing');
-    if (!active) return;
-    const timer = window.setInterval(() => { load().catch(() => {}); }, 2500);
-    return () => window.clearInterval(timer);
-  }, [videos.map(v => `${v.id}:${v.status}:${v.processing_progress}`).join('|')]);
+  const hasActiveJobs=videos.some(v=>v.status==='processing'||v.job?.status==='queued'||v.job?.status==='processing');
+  useEffect(()=>{
+    if(!hasActiveJobs)return;
+    const poll=()=>{
+      if(listRequest.current)return;
+      const controller=new AbortController();
+      listRequest.current=controller;
+      const timeout=window.setTimeout(()=>controller.abort(),10_000);
+      api('/api/studio/videos',{signal:controller.signal})
+        .then(b=>{if(!controller.signal.aborted)setVideos(b.videos);})
+        .catch(()=>{})
+        .finally(()=>{window.clearTimeout(timeout);if(listRequest.current===controller)listRequest.current=null;});
+    };
+    const timer=window.setInterval(poll,5000);
+    return ()=>{window.clearInterval(timer);listRequest.current?.abort();listRequest.current=null;};
+  },[hasActiveJobs]);
 
   const chooseVideo = async (file?: File) => {
     if (!file) { setVideoMeta(null); setPhase(remoteUrl ? 'ready' : 'idle'); return; }
@@ -396,14 +408,20 @@ export function VideoAnalyticsPage() {
   const [data, setData] = useState<any>(null);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    api(`/api/studio/videos/${id}/analytics`)
-      .then(setData)
-      .catch((e: any) => setError(e.message));
-  }, [id]);
+  useEffect(()=>{
+    const controller=new AbortController();
+    setData(null);setError('');
+    api(`/api/studio/videos/${id}/analytics`,{signal:controller.signal})
+      .then(value=>{if(!controller.signal.aborted)setData(value);})
+      .catch(e=>{if(!controller.signal.aborted)setError(e.message);});
+    return ()=>controller.abort();
+  },[id]);
 
-  if (error) return <div className="page"><ErrorBox message={error} /></div>;
-  if (!data) return <PageLoader />;
+  if(!data)return <div className="page video-analytics-page">
+    <Link to="/studio" className="back-link">← Creator Studio</Link>
+    <AnalyticsReport endpoint={'/api/studio/videos/'+encodeURIComponent(String(id))+'/analytics/report'} title="Просматриваемость видео" />
+    {error?<ErrorBox message={'Прежний отчёт: '+error}/>:<p role="status">Загрузка прежнего отчёта…</p>}
+  </div>;
 
   const s = data.summary;
   const rule = data.viewRule;
