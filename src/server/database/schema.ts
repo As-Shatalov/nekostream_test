@@ -158,6 +158,17 @@ CREATE TABLE IF NOT EXISTS upload_sessions (
 );
 CREATE INDEX IF NOT EXISTS idx_upload_sessions_user ON upload_sessions(user_id, status, updated_at DESC);
 
+-- Durable intent before moving any source file. Removed only after commit
+-- or successful restoration of all temporary files.
+CREATE TABLE IF NOT EXISTS upload_finalizations (
+  session_id TEXT PRIMARY KEY REFERENCES upload_sessions(id) ON DELETE CASCADE,
+  video_id TEXT NOT NULL UNIQUE,
+  job_id TEXT NOT NULL UNIQUE,
+  video_name TEXT NOT NULL UNIQUE,
+  thumb_name TEXT NOT NULL DEFAULT '',
+  created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS video_views (
   id TEXT PRIMARY KEY,
   video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
