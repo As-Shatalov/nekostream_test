@@ -494,12 +494,13 @@ async function processJob(job: Job, workerId: string) {
   if (!existsSync(inputPath)) throw new Error('Исходный файл исчез из uploads');
   if (isCancelRequested(job.id)) throw new JobCancelledError();
 
-  db.prepare(`UPDATE processing_jobs SET encoder_name=?,encoder_kind=?,fallback_used=0,technical_error='',cancel_requested=0 WHERE id=?`)
+  db.prepare(`UPDATE processing_jobs SET encoder_name=?,encoder_kind=?,fallback_used=0,technical_error='' WHERE id=?`)
     .run(selectedEncoder.id, selectedEncoder.kind, job.id);
   addJobEvent(job.id, video.id, 'started', 'probe', 1, `${workerId} · ${selectedEncoder.label}`);
 
   updateJob(job.id, 'probe', 1);
   const info = await probe(inputPath);
+  if (isCancelRequested(job.id)) throw new JobCancelledError();
   db.prepare('UPDATE videos SET source_width=?,source_height=?,duration_seconds=?,updated_at=? WHERE id=?')
     .run(info.width, info.height, Math.round(info.duration), now(), video.id);
 
