@@ -1,3 +1,4 @@
+import {buildCreatorInsights} from './insights.ts';
 import {recommendationWatchSignal} from './quality.ts';
 import {reportPeriod,type ReportDays} from './period.ts';
 import type {ReportingRepository,ReportScope} from './types.ts';
@@ -20,6 +21,8 @@ export function createReportingService(repository:ReportingRepository,clock=Date
         quality:snapshot.quality,
         retention:snapshot.retention,
         traffic:snapshot.traffic,
+        comparison:snapshot.comparison,
+        insights:scope.videoId===undefined?[]:buildCreatorInsights(snapshot.quality.overall,snapshot.comparison,snapshot.retention,snapshot.traffic),
         recommendationSignal:scope.videoId===undefined?null:recommendationWatchSignal(snapshot.quality.overall),
         definitions:{credits:'counted_at',sessions:'session_start',watchTime:'cumulative_session_snapshot',audience:'distinct_nonempty_viewer_keys',completion:'estimated_session_time_fraction',day:'UTC'}
       };
