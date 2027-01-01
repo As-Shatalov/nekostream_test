@@ -22,6 +22,15 @@ export function createViewRepository(db:DatabaseSync,playback:PlaybackConfig):Vi
       db.prepare('UPDATE video_views SET watch_seconds=?,current_position=?,completion=?,last_seen_at=? WHERE id=?')
         .run(update.watchSeconds,update.currentTime,update.completion,update.stamp,id);
     },
+    readCoverage(id){
+      const row=db.prepare('SELECT duration_seconds,bins_json FROM video_view_coverage WHERE view_id=?').get(id);
+      if(!row)return null;
+      return {duration:Number(row.duration_seconds),bins:JSON.parse(String(row.bins_json)) as number[]};
+    },
+    saveCoverage(id,coverage){
+      db.prepare(`INSERT INTO video_view_coverage(view_id,duration_seconds,bins_json) VALUES (?,?,?)
+        ON CONFLICT(view_id) DO UPDATE SET bins_json=excluded.bins_json`).run(id,coverage.duration,JSON.stringify(coverage.bins));
+    },
     hasRecentCredit(videoId,viewerKey,cutoff,id){
       return !!db.prepare('SELECT 1 FROM video_views WHERE video_id=? AND viewer_key=? AND counted=1 AND counted_at>=? AND id<>? LIMIT 1').get(videoId,viewerKey,cutoff,id);
     },
