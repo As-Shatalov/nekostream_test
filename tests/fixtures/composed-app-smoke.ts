@@ -47,6 +47,9 @@ try {
   assert.equal((await call('/api/studio/videos')).status,200);
   assert.equal((await call('/api/admin/dashboard')).status,403);
   assert.equal((await call('/api/admin/analytics/report')).status,403);
+  assert.equal((await call('/api/admin/recommendations/experiment')).status,403);
+  assert.equal((await call('/api/admin/recommendations/experiment/GLOBAL','PUT',{revision:0,settings:{mode:'preview',absoluteWeight:.5,maxAdjustment:.25}})).status,403);
+  assert.equal((await call('/api/admin/recommendations/experiment/preview','POST',{region:'GLOBAL',videoId:'modular-public',days:7})).status,403);
   assert.equal((await call('/api/admin/analytics/report','GET',undefined,{Cookie:''})).status,401);
   const profile=await call('/api/me/profile','PATCH',{displayName:'Smoke Updated',bio:'Profile smoke',commentNameMode:'username'});
   assert.equal(profile.status,200,JSON.stringify(profile.data));
@@ -238,6 +241,17 @@ try {
   assert.equal(platformReport.data.daily.length,7);
   assert.deepEqual(platformReport.data.topVideos,[]);
   assert.equal((await call('/api/admin/analytics/report?days=91')).status,400);
+  const experiment=await call('/api/admin/recommendations/experiment');
+  assert.equal(experiment.status,200);
+  assert.equal(experiment.data.liveAlgorithm,'legacy-v1');
+  assert.ok(experiment.data.regions.every((r:any)=>r.effective.mode==='off'));
+  const experimentSettings={mode:'preview',absoluteWeight:.5,maxAdjustment:.25};
+  assert.equal((await call('/api/admin/recommendations/experiment/GLOBAL','PUT',{revision:0,settings:{...experimentSettings,maxAdjustment:1}})).status,400);
+  const updated=await call('/api/admin/recommendations/experiment/GLOBAL','PUT',{revision:0,settings:experimentSettings});
+  assert.equal(updated.status,200,JSON.stringify(updated.data));
+  assert.equal(updated.data.regions.find((r:any)=>r.policy.region==='EU').effective.mode,'preview');
+  assert.equal((await call('/api/admin/recommendations/experiment/GLOBAL','PUT',{revision:0,settings:experimentSettings})).status,409);
+  assert.equal((await call('/api/admin/recommendations/experiment/GLOBAL','PUT',{revision:1,settings:{...experimentSettings,mode:'off'}})).status,200);
   assert.equal((await call('/api/admin/regions')).status,200);
   assert.equal((await call('/api/admin/processing')).status,200);
   assert.equal((await call('/api/admin/processing/'+jobId+'/retry','POST')).status,409);
