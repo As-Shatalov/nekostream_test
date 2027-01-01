@@ -17,7 +17,7 @@ const unavailable=(kind:ComparisonGroup['kind'],status:ComparisonGroup['status']
 /** Same credit-time cohort and pair weighting as the video report.
  * Current category/duration and eligibility, not historical snapshots.
  * Limit candidates before querying the ledger; never silently truncate rows. */
-export function readComparison(db:DatabaseSync,videoId:string,ownerId:string,period:ReportPeriod,maxRows:number,config:DiscoveryConfig):ComparisonReport|null{
+export function readComparison(db:DatabaseSync,videoId:string,ownerId:string,period:ReportPeriod,maxRows:number,config:DiscoveryConfig,targetPairs=MIN_QUALITY_PAIRS):ComparisonReport|null{
   const target=db.prepare('SELECT category,duration_seconds,status,visibility,moderation_state FROM videos WHERE id=? AND creator_id=?').get(videoId,ownerId);
   if(!target)return null;
   const duration=Number(target.duration_seconds);
@@ -26,6 +26,7 @@ export function readComparison(db:DatabaseSync,videoId:string,ownerId:string,per
   const minDuration=duration/2,maxDuration=duration*2;
   const common="v.id<>? AND v.category=? AND v.duration_seconds>=? AND v.duration_seconds<=? AND v.status='published' AND v.moderation_state='active'";
   function group(kind:ComparisonGroup['kind']):ComparisonGroup{
+    if(kind==='peers'&&targetPairs<MIN_QUALITY_PAIRS)return unavailable(kind,'insufficient');
     if(kind==='peers'&&(target.status!=='published'||target.visibility!=='public'||target.moderation_state!=='active'||!db.prepare('SELECT 1 FROM videos v WHERE v.id=? AND ('+discoveryVideoPredicate(config)+')').get(videoId)))return unavailable(kind,'ineligible');
     const filter=kind==='own'?'v.creator_id=?':"v.creator_id<>? AND v.visibility='public' AND ("+discoveryVideoPredicate(config)+")";
     const candidates=db.prepare('SELECT v.id FROM videos v WHERE '+common+' AND '+filter+' ORDER BY v.published_at DESC,v.id DESC LIMIT ?').all(videoId,category,minDuration,maxDuration,ownerId,MAX_COMPARISON_VIDEOS) as {id:string}[];
