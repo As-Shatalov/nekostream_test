@@ -50,6 +50,9 @@ import { createProcessingService } from './modules/processing/service.ts';
 import { createStudioRepository } from './modules/studio/repository.ts';
 import { createStudioService } from './modules/studio/service.ts';
 import { createStudioHelpers } from './modules/studio/shared.ts';
+import { createReportingRepository } from './modules/analytics/repository.ts';
+import { createReportingService } from './modules/analytics/service.ts';
+import { registerAnalyticsRoutes } from './modules/analytics/routes.ts';
 import { registerStudioRoutes } from './modules/studio/routes.ts';
 import { registerBugsRoutes } from './modules/bugs/routes.ts';
 import { registerModerationRoutes } from './modules/moderation/routes.ts';
@@ -120,6 +123,7 @@ registerStreamsRoutes(app, { db, requireAuth, writeLimit, now, uid });
 const {startCleanup: startUploadCleanup} = registerUploadsRoutes(app, { db,requireAuth,writeLimit,uploadLimit,uploadChunkLimit,storage,now,uid,notify,setVideoTags });
 
 const analyticsService=createAnalyticsService(createAnalyticsRepository(db));
+registerAnalyticsRoutes(app,{requireAuth,reporting:createReportingService(createReportingRepository(db))});
 const processingService=createProcessingService({queue:createProcessingRepository(db,now,uid),now,uid,notify,audit,sourceExists:url=>existsSync(storage.localPathFromUrl('uploads',url)),signalCancel:signalTranscodeCancel});
 const studioService=createStudioService({repository:createStudioRepository({db,hydrateVideo,setVideoTags}),processing:processingService,now,assertCategory:createStudioHelpers({db}).assertCategory,
   sourceSize:url=>{try{const stat=statSync(storage.localPathFromUrl('uploads',url));return stat.isFile()?stat.size:null;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return null;throw error;}},
