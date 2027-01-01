@@ -1,4 +1,5 @@
 import type {DatabaseSync,SQLInputValue} from 'node:sqlite';
+import type {createExposureSigner} from './recommendation-exposure.ts';
 import {z} from 'zod';
 import {TRAFFIC_SOURCES,TRAFFIC_BATCH_SIZE,ATTRIBUTION_HOURS,type TrafficEvent,type TrafficSource} from '../../../shared/traffic.ts';
 import {discoveryVideoPredicate,type DiscoveryConfig} from '../../region-router.ts';
@@ -11,23 +12,26 @@ export const TRAFFIC_MAX_ROWS=250_000;
 export const TRAFFIC_RETENTION_DAYS=90;
 export const trafficBatchSchema=z.object({events:z.array(z.object({
   id:z.string().uuid(),videoId:z.string().min(1).max(100),
-  source:z.enum(TRAFFIC_SOURCES),kind:z.enum(['impression','click'])
+  source:z.enum(TRAFFIC_SOURCES),kind:z.enum(['impression','click']),exposure:z.string().max(160).optional()
 })).min(1).max(TRAFFIC_BATCH_SIZE)}).strict();
 
-export function createTrafficCollector(db:DatabaseSync,config:DiscoveryConfig,clock=Date.now){
+export function createTrafficCollector(db:DatabaseSync,config:DiscoveryConfig,clock=Date.now,signer?:ReturnType<typeof createExposureSigner>){
   const eligible=db.prepare("SELECT 1 FROM videos v WHERE v.id=? AND v.status='published' AND v.visibility='public' AND v.moderation_state='active' AND ("+discoveryVideoPredicate(config)+")");
-  const insert=db.prepare(`INSERT OR IGNORE INTO analytics_impressions(id,video_id,viewer_key,source,created_at)
-    SELECT ?,?,?,?,? WHERE (SELECT row_count FROM analytics_traffic_budget WHERE id=1)<?`);
+  const insert=db.prepare(`INSERT OR IGNORE INTO analytics_impressions(id,video_id,viewer_key,source,created_at,experiment_key,experiment_arm,exposure_id)
+    SELECT ?,?,?,?,?,?,?,? WHERE (SELECT row_count FROM analytics_traffic_budget WHERE id=1)<?`);
   const click=db.prepare(`UPDATE analytics_impressions SET clicked_at=? WHERE id=? AND video_id=? AND viewer_key=? AND source=? AND clicked_at IS NULL AND created_at>=? AND created_at<=?`);
   const prune=db.prepare('DELETE FROM analytics_impressions WHERE id IN (SELECT id FROM analytics_impressions WHERE created_at<? ORDER BY created_at,id LIMIT 256)');
   return {
-    record(events:TrafficEvent[],viewerKey:string){
+    record(events:TrafficEvent[],viewerKey:string,accountId?:string){
       const at=clock(),stamp=new Date(at).toISOString(),cutoff=new Date(at-ATTRIBUTION_HOURS*3600000).toISOString();
       return inTransaction(db,'write',()=>{
         prune.run(new Date(at-TRAFFIC_RETENTION_DAYS*86400000).toISOString());
         for(const e of events){
           if(!eligible.get(e.videoId))continue;
-          if(e.kind==='impression')insert.run(e.id,e.videoId,viewerKey,e.source,stamp,TRAFFIC_MAX_ROWS);
+          if(e.kind==='impression'){
+            const exposure=e.source==='recommended'&&e.exposure&&accountId&&signer?signer.verify(e.exposure,accountId,e.videoId,config.region,at):null;
+            insert.run(e.id,e.videoId,viewerKey,e.source,stamp,exposure?.experiment??null,exposure?.arm??null,exposure?.exposureId??null,TRAFFIC_MAX_ROWS);
+          }
           else click.run(stamp,e.id,e.videoId,viewerKey,e.source,cutoff,stamp);
         }
         // Do not reveal whether arbitrary private video IDs or impression IDs exist.

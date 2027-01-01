@@ -18,6 +18,6 @@ export function registerTrafficRoutes(app:Express,{optionalUser,collector}:Pick<
     const parsed=trafficBatchSchema.safeParse(req.body);
     if(!parsed.success)return res.status(400).json({error:'Некорректный пакет показов'});
     const viewer=await optionalUser(req);
-    return res.json(collector.record(parsed.data.events,buildViewerKey(req,viewer)));
+    return res.json(collector.record(parsed.data.events,buildViewerKey(req,viewer),viewer?.id));
   });
 }

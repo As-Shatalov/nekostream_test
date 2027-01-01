@@ -37,6 +37,7 @@ export type VideoT = {
   duration_seconds?: number;
   why_recommended?: string;
   recommendation_score?: number;
+  recommendation_exposure?: string;
   tags?: TagT[];
   processing_progress?: number;
   processing_stage?: string;

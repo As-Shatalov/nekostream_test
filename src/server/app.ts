@@ -1,3 +1,5 @@
+import {createExposureSigner} from './modules/analytics/recommendation-exposure.ts';
+import {readRecommendationAB} from './modules/analytics/recommendation-ab-report.ts';
 import {createRecommendationIntegration} from './modules/analytics/recommendation-integration.ts';
 import {registerRecommendationAnalyticsRoutes} from './modules/analytics/recommendation-routes.ts';
 import {createExperimentStore} from './modules/videos/experiment-store.ts';
@@ -103,9 +105,10 @@ registerAuthRoutes(app, { accountService, optionalUser, signUser, setAuthCookie,
 registerIdentityRoutes(app, { db, phoneRegionService, requireAuth, phoneSmsLimit, writeLimit });
 
 const experimentStore=createExperimentStore(db,audit,now);
-const recommendations=createRecommendationIntegration(db,discoveryConfig,Date.now,experimentStore);
+const exposureSigner=createExposureSigner();
+const recommendations=createRecommendationIntegration(db,discoveryConfig,Date.now,experimentStore,exposureSigner);
 const videoService=createVideoService({videos:createVideoRepository(db,discoveryConfig,playbackConfig),recommendations});
-registerRecommendationAnalyticsRoutes(app,{requireRole,writeLimit,audit,integration:recommendations});
+
 registerVideosRoutes(app, { videoService, optionalUser });
 
 const viewService=createViewService({views:createViewRepository(db,playbackConfig),uid});
@@ -134,11 +137,12 @@ registerStreamsRoutes(app, { db, requireAuth, writeLimit, now, uid });
 const {startCleanup: startUploadCleanup} = registerUploadsRoutes(app, { db,requireAuth,writeLimit,uploadLimit,uploadChunkLimit,storage,now,uid,notify,setVideoTags });
 
 const analyticsLimit=createReportBudgetMiddleware();
+registerRecommendationAnalyticsRoutes(app,{requireRole,writeLimit,audit,integration:recommendations,analyticsLimit,abReport:(days)=>readRecommendationAB(db,days,Date.now())});
 const analyticsService=createAnalyticsService(createAnalyticsRepository(db));
 const reporting=createReportingService(createReportingRepository(db,undefined,discoveryConfig));
 registerAnalyticsRoutes(app,{requireAuth,requireRole,analyticsLimit,reporting});
 registerExperimentRoutes(app,{requireRole,writeLimit,analyticsLimit,store:experimentStore,service:createExperimentService(db,experimentStore,reporting,discoveryConfig)});
-registerTrafficRoutes(app,{optionalUser,collector:createTrafficCollector(db,discoveryConfig)});
+registerTrafficRoutes(app,{optionalUser,collector:createTrafficCollector(db,discoveryConfig,Date.now,exposureSigner)});
 const processingService=createProcessingService({queue:createProcessingRepository(db,now,uid),now,uid,notify,audit,sourceExists:url=>existsSync(storage.localPathFromUrl('uploads',url)),signalCancel:signalTranscodeCancel});
 const studioService=createStudioService({repository:createStudioRepository({db,hydrateVideo,setVideoTags}),processing:processingService,now,assertCategory:createStudioHelpers({db}).assertCategory,
   sourceSize:url=>{try{const stat=statSync(storage.localPathFromUrl('uploads',url));return stat.isFile()?stat.size:null;}catch(error){if((error as NodeJS.ErrnoException).code==='ENOENT')return null;throw error;}},
