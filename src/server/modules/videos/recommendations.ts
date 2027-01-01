@@ -1,3 +1,4 @@
+import {MIN_QUALITY_PAIRS,type QualitySample} from '../analytics/quality.ts';
 import { scoreRecommendation } from '../../region-policy.ts';
 import type { Video, Personalization } from './types.ts';
 
@@ -17,4 +18,19 @@ export function rankRecommendations(videos:readonly Video[],context:Personalizat
         : Number(video.views)>5000 ? 'Популярно сейчас' : 'Свежее видео';
     return {...video,recommendation_score:Number(score.toFixed(3)),why_recommended:why};
   }).sort((a,b)=>b.recommendation_score-a.recommendation_score);
+}
+
+/** Offline experiment only: the caller must provide a reference from matching
+ * duration/category and eligible discovery context, excluding this video.
+ * No reference has yet been collected or validated. Never call in live feed. */
+export function previewWatchQualityAdjustment(sample:QualitySample,reference:QualitySample):number{
+  const valid=(x:QualitySample,min:number)=>Number.isInteger(x.viewerVideoPairs)&&x.viewerVideoPairs>=min
+    && x.averageWatchSeconds!==null&&Number.isFinite(x.averageWatchSeconds)&&x.averageWatchSeconds>=0
+    && x.averagePercentageViewed!==null&&Number.isFinite(x.averagePercentageViewed)&&x.averagePercentageViewed>=0&&x.averagePercentageViewed<=100;
+  if(!valid(sample,MIN_QUALITY_PAIRS)||!valid(reference,100))return 0;
+  const seconds=sample.averageWatchSeconds!,baseline=reference.averageWatchSeconds!;
+  const absolute=(seconds-baseline)/Math.max(1,seconds+baseline);
+  const relative=(sample.averagePercentageViewed!-reference.averagePercentageViewed!)/100;
+  const confidence=sample.viewerVideoPairs/(sample.viewerVideoPairs+50);
+  return 0.25*confidence*(absolute+relative)/2;
 }

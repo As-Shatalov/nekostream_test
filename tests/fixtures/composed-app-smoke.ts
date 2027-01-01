@@ -46,6 +46,8 @@ try {
   assert.equal((await call('/api/me/summary')).status,200);
   assert.equal((await call('/api/studio/videos')).status,200);
   assert.equal((await call('/api/admin/dashboard')).status,403);
+  assert.equal((await call('/api/admin/analytics/report')).status,403);
+  assert.equal((await call('/api/admin/analytics/report','GET',undefined,{Cookie:''})).status,401);
   const profile=await call('/api/me/profile','PATCH',{displayName:'Smoke Updated',bio:'Profile smoke',commentNameMode:'username'});
   assert.equal(profile.status,200,JSON.stringify(profile.data));
   assert.equal(profile.data.user.display_name,'Smoke Updated');
@@ -200,6 +202,8 @@ try {
   assert.equal(report.headers.get('cache-control'),'private, no-store');
   assert.equal(report.data.daily.length,7);
   assert.equal(report.data.scope.kind,'channel');
+  assert.equal(report.data.quality.durationBands.length,4);
+  assert.equal((await call('/api/studio/analytics/report?platform=true')).data.scope.kind,'channel');
   const videoReport=await call('/api/studio/videos/modular-public/analytics/report?days=28');
   assert.equal(videoReport.status,200);
   assert.equal(videoReport.data.scope.videoId,'modular-public');
@@ -212,6 +216,13 @@ try {
   assert.equal((await call('/api/me/bug-reports')).status,200);
   db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user.id);
   assert.equal((await call('/api/admin/dashboard')).status,200);
+  const platformReport=await call('/api/admin/analytics/report?days=7');
+  assert.equal(platformReport.status,200,JSON.stringify(platformReport.data));
+  assert.equal(platformReport.headers.get('cache-control'),'private, no-store');
+  assert.equal(platformReport.data.scope.kind,'platform');
+  assert.equal(platformReport.data.daily.length,7);
+  assert.deepEqual(platformReport.data.topVideos,[]);
+  assert.equal((await call('/api/admin/analytics/report?days=91')).status,400);
   assert.equal((await call('/api/admin/regions')).status,200);
   assert.equal((await call('/api/admin/processing')).status,200);
   assert.equal((await call('/api/admin/processing/'+jobId+'/retry','POST')).status,409);
