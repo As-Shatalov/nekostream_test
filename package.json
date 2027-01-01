@@ -52,7 +52,7 @@
     "test:traffic": "tsx --test tests/analytics-traffic.test.ts",
     "test:insights": "tsx --test tests/analytics-insights.test.ts",
     "test:recommendation-experiment": "tsx --test tests/recommendation-experiment.test.ts",
-    "test:recommendations": "tsx --test tests/recommendation-integration.test.ts tests/recommendation-experiment.test.ts tests/video-service.test.ts"
+    "test:recommendations": "tsx --test tests/recommendation-integration.test.ts tests/recommendation-refresh-loop.test.ts tests/recommendation-experiment.test.ts tests/video-service.test.ts"
   },
   "dependencies": {
     "bcryptjs": "^3.0.2",

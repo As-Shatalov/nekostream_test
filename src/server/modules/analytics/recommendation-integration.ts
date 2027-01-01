@@ -1,4 +1,6 @@
 import {createHash} from 'node:crypto';
+import {performance} from 'node:perf_hooks';
+import {createRecommendationRefreshLoop,AUTO_CHECK_MS,AUTO_REFRESH_MS,AUTO_BACKOFF_MS,SLOW_REFRESH_MS} from './recommendation-refresh-loop.ts';
 import type {DatabaseSync} from 'node:sqlite';
 import {z} from 'zod';
 import {inTransaction} from '../../database/transaction.ts';
@@ -12,10 +14,11 @@ import {buildRecommendationSnapshot,REFRESH_COOLDOWN_MS,SNAPSHOT_TTL_MS,type Sna
 export const recommendationSettingsSchema=z.object({
   mode:z.enum(['legacy','shadow','experimental']),
   weight:z.number().min(0).max(1),
-  experimentPercent:z.number().int().min(0).max(10)
+  experimentPercent:z.number().int().min(0).max(10),
+  autoRefresh:z.boolean().optional()
 }).strict();
-export type RecommendationSettings=z.infer<typeof recommendationSettingsSchema>;
-const defaults:RecommendationSettings={mode:'legacy',weight:1,experimentPercent:0};
+export type RecommendationSettings=z.infer<typeof recommendationSettingsSchema>&{autoRefresh:boolean};
+const defaults:RecommendationSettings={mode:'legacy',weight:1,experimentPercent:0,autoRefresh:false};
 export const QUALITY_ALGORITHM_VERSION='watch-quality-v1' as const;
 type Ranked=ReturnType<typeof rankRecommendations>;
 export function experimentBucket(id:string):number {
@@ -27,12 +30,15 @@ export class RefreshCooldownError extends Error {
 export function createRecommendationIntegration(db:DatabaseSync,config:DiscoveryConfig,clock=Date.now,experimentStore=createExperimentStore(db,()=>{})){
   let snapshot:Snapshot|null=null,lastAttempt:number|null=null,failed=false;
   let evaluated=0,changedTop10=0,experimentalServed=0;
+  let lastDurationMs:number|null=null,lastSource:'manual'|'automatic'|null=null;
+  let retryNotBefore=0,autoState:'idle'|'disabled'|'waiting'|'processing'|'refreshed'|'backoff'|'error'='idle';
+  const loop=createRecommendationRefreshLoop(()=>autoRefreshTick());
   const inc=(n:number)=>Math.min(Number.MAX_SAFE_INTEGER,n+1);
   function settings():RecommendationSettings {
-    const row=db.prepare('SELECT mode,weight,experiment_percent experimentPercent FROM recommendation_analytics_settings WHERE region=?').get(config.region);
+    const row=db.prepare('SELECT mode,weight,experiment_percent experimentPercent,auto_refresh autoRefresh FROM recommendation_analytics_settings WHERE region=?').get(config.region);
     if(!row)return {...defaults};
-    const parsed=recommendationSettingsSchema.safeParse(row);
-    return parsed.success?parsed.data:{...defaults};
+    const parsed=recommendationSettingsSchema.safeParse({...row,autoRefresh:row.autoRefresh===1});
+    return parsed.success?{...parsed.data,autoRefresh:parsed.data.autoRefresh??false}:{...defaults};
   }
   function status(){
     const now=clock();
@@ -42,31 +48,51 @@ export function createRecommendationIntegration(db:DatabaseSync,config:Discovery
       snapshot:{status:state,generatedAt:snapshot?new Date(snapshot.at).toISOString():null,
         candidates:snapshot?.candidates??0,features:snapshot?.features.size??0,
         ttlSeconds:SNAPSHOT_TTL_MS/1000,retryAfter:lastAttempt===null?0:Math.max(0,Math.ceil((lastAttempt+REFRESH_COOLDOWN_MS-now)/1000))},
+      automatic:{running:loop.running(),state:autoState,checkSeconds:AUTO_CHECK_MS/1000,refreshSeconds:AUTO_REFRESH_MS/1000,
+        retryNotBefore:retryNotBefore>now?new Date(retryNotBefore).toISOString():null,lastDurationMs,lastSource},
       diagnostics:{evaluated,changedTop10,experimentalServed}};
   }
+  function refresh(source:'manual'|'automatic'){
+    const now=clock();
+    if(lastAttempt!==null&&now-lastAttempt<REFRESH_COOLDOWN_MS)throw new RefreshCooldownError(Math.max(1,Math.ceil((lastAttempt+REFRESH_COOLDOWN_MS-now)/1000)));
+    lastAttempt=now;lastSource=source;
+    snapshot=null;failed=false;evaluated=0;changedTop10=0;experimentalServed=0;
+    const started=performance.now();
+    try{snapshot=buildRecommendationSnapshot(db,config,now);}
+    catch(error){failed=true;throw error;}
+    finally{
+      lastDurationMs=Math.round(performance.now()-started);
+      retryNotBefore=failed||snapshot?.status==='budget'||lastDurationMs>=SLOW_REFRESH_MS?clock()+AUTO_BACKOFF_MS:0;
+    }
+  }
+  function autoRefreshTick(){
+    try{
+      const policy=settings(),now=clock();
+      if(!policy.autoRefresh||policy.mode==='legacy'||policy.weight===0||
+        !experimentStore.list().some(r=>r.effective.mode==='preview'&&r.effective.maxAdjustment>0))return autoState='disabled';
+      if(now<retryNotBefore)return autoState='backoff';
+      if(lastAttempt!==null&&now-lastAttempt<AUTO_REFRESH_MS)return autoState='waiting';
+      // Indexed existence check, not a scan of all jobs. Never delay transcodes on purpose.
+      if(db.prepare("SELECT 1 FROM processing_jobs WHERE status IN ('queued','processing') LIMIT 1").get())return autoState='processing';
+      refresh('automatic');
+      return autoState=retryNotBefore>clock()?'backoff':'refreshed';
+    }catch{retryNotBefore=clock()+AUTO_BACKOFF_MS;return autoState='error';}
+  }
   return {
-    status,
-    update(value:RecommendationSettings,audit:(previous:RecommendationSettings,next:RecommendationSettings)=>void){
-      const next=recommendationSettingsSchema.parse(value);
+    status,autoRefreshTick,startAutoRefresh:loop.start,
+    update(value:z.input<typeof recommendationSettingsSchema>,audit:(previous:RecommendationSettings,next:RecommendationSettings)=>void){
+      const parsed=recommendationSettingsSchema.parse(value);
       inTransaction(db,'write',()=>{
         const previous=settings();
-        db.prepare(`INSERT INTO recommendation_analytics_settings(region,mode,weight,experiment_percent) VALUES (?,?,?,?)
-          ON CONFLICT(region) DO UPDATE SET mode=excluded.mode,weight=excluded.weight,experiment_percent=excluded.experiment_percent`)
-          .run(config.region,next.mode,next.weight,next.experimentPercent);
+        const next:RecommendationSettings={...parsed,autoRefresh:parsed.mode==='legacy'?false:parsed.autoRefresh??previous.autoRefresh};
+        db.prepare(`INSERT INTO recommendation_analytics_settings(region,mode,weight,experiment_percent,auto_refresh) VALUES (?,?,?,?,?)
+          ON CONFLICT(region) DO UPDATE SET mode=excluded.mode,weight=excluded.weight,experiment_percent=excluded.experiment_percent,auto_refresh=excluded.auto_refresh`)
+          .run(config.region,next.mode,next.weight,next.experimentPercent,next.autoRefresh?1:0);
         audit(previous,next);
       });
       return status();
     },
-    refresh(){
-      const now=clock();
-      if(lastAttempt!==null&&now-lastAttempt<REFRESH_COOLDOWN_MS)throw new RefreshCooldownError(Math.max(1,Math.ceil((lastAttempt+REFRESH_COOLDOWN_MS-now)/1000)));
-      lastAttempt=now;
-      // A failed refresh must not leave an old feature set active.
-      snapshot=null;failed=false;evaluated=0;changedTop10=0;experimentalServed=0;
-      try{snapshot=buildRecommendationSnapshot(db,config,now);}
-      catch(error){failed=true;throw error;}
-      return status();
-    },
+    refresh(){refresh('manual');return status();},
     rank(rows:readonly Video[],context:Personalization,viewer:VideoViewer,at:number):Ranked {
       const legacy=rankRecommendations(rows,context,at);
       try{

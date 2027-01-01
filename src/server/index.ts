@@ -3,7 +3,7 @@ import { createApp } from './app.ts';
 import { startTranscodeWorkers } from './transcoder.ts';
 
 const port = readServerPort();
-const {app,startUploadCleanup}=createApp();
+const {app,startUploadCleanup,startRecommendationRefresh}=createApp();
 const stopUploadCleanup=startUploadCleanup();
 
 const server=app.listen(port, '127.0.0.1', () => {
@@ -12,4 +12,5 @@ const server=app.listen(port, '127.0.0.1', () => {
     .then(info => console.log(`Transcoder ready: ${info.encoder.label}; workers=${info.workers}`))
     .catch(error => console.error('[transcoder] Не удалось запустить workers:', error));
 });
-server.once('close',stopUploadCleanup);
+const stopRecommendationRefresh=startRecommendationRefresh();
+server.once('close',()=>{stopRecommendationRefresh();stopUploadCleanup();});

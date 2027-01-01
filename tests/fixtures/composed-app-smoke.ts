@@ -240,6 +240,8 @@ try {
   assert.equal(rec.status,200);assert.equal(rec.headers.get('cache-control'),'private, no-store');
   assert.equal(rec.data.settings.mode,'legacy');assert.equal(rec.data.snapshot.status,'missing');
   assert.equal(rec.data.globalEnabled,false);
+  assert.equal(rec.data.settings.autoRefresh,false);
+  assert.equal(rec.data.automatic.running,false);
   assert.equal((await call('/api/admin/dashboard')).status,200);
   const platformReport=await call('/api/admin/analytics/report?days=7');
   assert.equal(platformReport.status,200,JSON.stringify(platformReport.data));
