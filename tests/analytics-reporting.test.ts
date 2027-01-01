@@ -1,3 +1,4 @@
+import {previewWatchQualityAdjustment} from '../src/server/modules/videos/recommendations.ts';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {openDatabase} from '../src/server/database/connection.ts';
@@ -143,4 +144,16 @@ test('platform report shares definitions, deduplicates audience across owners an
     assert.equal(platform.recommendationSignal,null);
     assert.ok(!JSON.stringify(platform).includes('"same"'));
   }finally{f.db.close();}
+});
+
+test('experimental recommendation comparison is neutral without evidence and bounded in either direction',()=>{
+  const base={viewerVideoPairs:100,creditedSessions:100,averageWatchSeconds:50,averagePercentageViewed:50};
+  assert.equal(previewWatchQualityAdjustment(base,base),0);
+  assert.equal(previewWatchQualityAdjustment({...base,viewerVideoPairs:19},base),0);
+  assert.equal(previewWatchQualityAdjustment(base,{...base,viewerVideoPairs:99}),0);
+  assert.equal(previewWatchQualityAdjustment({...base,averagePercentageViewed:null},base),0);
+  assert.equal(previewWatchQualityAdjustment({...base,averageWatchSeconds:Infinity},base),0);
+  const high=previewWatchQualityAdjustment({...base,averageWatchSeconds:100,averagePercentageViewed:100},base);
+  const low=previewWatchQualityAdjustment({...base,averageWatchSeconds:10,averagePercentageViewed:10},base);
+  assert.ok(high>0&&high<=.25);assert.ok(low<0&&low>=-.25);
 });
