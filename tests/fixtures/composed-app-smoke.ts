@@ -150,6 +150,18 @@ try {
   assert.equal(cancelled.status,200);
   assert.equal(cancelled.data.status,'cancelled');
   assert.equal((await call(path+'/chunk','PUT',bytes,{'Content-Type':'application/octet-stream','X-Upload-Offset':'4'})).status,409);
+  const sourceBytes=Buffer.from('0000ftypisom1234');
+  const readySession=await call('/api/studio/upload-sessions','POST',{fileName:'valid.mp4',fileSize:sourceBytes.length,mimeType:'video/mp4',title:'Smoke finalization',category,visibility:'private'});
+  assert.equal(readySession.status,201,JSON.stringify(readySession.data));
+  const readyPath='/api/studio/upload-sessions/'+readySession.data.id;
+  assert.equal((await call(readyPath+'/chunk','PUT',sourceBytes,{'Content-Type':'application/octet-stream','X-Upload-Offset':'0'})).status,200);
+  const completed=await call(readyPath+'/complete','POST');
+  assert.equal(completed.status,201,JSON.stringify(completed.data));
+  const retry=await call(readyPath+'/complete','POST');
+  assert.equal(retry.status,200);assert.equal(retry.data.id,completed.data.id);assert.equal(retry.data.resumed,true);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM processing_jobs WHERE video_id=?').get(completed.data.id)?.c,1);
+  assert.equal(db.prepare('SELECT COUNT(*) c FROM upload_finalizations WHERE session_id=?').get(readySession.data.id)?.c,0);
+  assert.equal((await call(readyPath)).data.status,'completed');
   assert.equal((await call('/api/me/bug-reports')).status,200);
   db.prepare("UPDATE users SET role='admin' WHERE id=?").run(user.id);
   assert.equal((await call('/api/admin/dashboard')).status,200);

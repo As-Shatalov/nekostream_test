@@ -2,16 +2,16 @@ import express, { type Express } from 'express';
 import type { RouteDependencies } from '../../http/route-dependencies.ts';
 import { routeParam, fail, cleanText } from '../../http/helpers.ts';
 import { z } from 'zod';
-import { existsSync, rmSync, statSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { parseTags, createStudioHelpers } from '../studio/shared.ts';
 import type { Request, Response, NextFunction } from 'express';
 import multer from 'multer';
-import { extname } from 'node:path';
 import { looksLikeImage, looksLikeVideo } from '../../file-signatures.ts';
-import { withUploadSessionLock } from '../../upload-session-lock.ts';
 import { ChunkUploadError } from '../../upload-chunks.ts';
-import { MAX_VIDEO_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES, safeUploadExtension, safeVideoExtensionFromMetadata } from './config.ts';
+import { MAX_VIDEO_UPLOAD_BYTES, UPLOAD_CHUNK_BYTES, safeUploadExtension } from './config.ts';
 
+import {createFinalizationRepository} from './finalization-repository.ts';
+import {createFinalizationService} from './finalization-service.ts';
 import {createUploadSessionRepository} from './session-repository.ts';
 import {createUploadSessionService} from './session-service.ts';
 import {UploadSessionError} from './session-types.ts';
@@ -54,8 +54,9 @@ const uploadThumbnail = multer({
   }
 });
 
-const sessions=createUploadSessionService({sessions:createUploadSessionRepository(db),storage,now,uid,assertCategory});
-const uploadSessionRow=sessions.readLocked;
+const sessionRepository=createUploadSessionRepository(db);
+const sessions=createUploadSessionService({sessions:sessionRepository,storage,now,uid,assertCategory});
+const finalization=createFinalizationService({sessions:sessionRepository,journal:createFinalizationRepository({db,now,uid,notify,setVideoTags}),storage,now,uid});
 function uploadSessionOwner(req:Request,res:Response,next:NextFunction){
   if(!sessions.owns(routeParam(req,'id'),(req as any).user.id))return res.status(404).json({error:'Сессия загрузки не найдена'});
   next();
@@ -96,87 +97,12 @@ app.delete('/api/studio/upload-sessions/:id',writeLimit,requireAuth,uploadSessio
   catch(error){sessionFailure(res,error);}
 });
 
-app.post('/api/studio/upload-sessions/:id/complete', uploadLimit, writeLimit, requireAuth, uploadSessionOwner, queueQuota, async (req, res) => {
-  const sessionId = routeParam(req, 'id');
-  await withUploadSessionLock(sessionId, async () => {
-    const row = uploadSessionRow(sessionId, (req as any).user.id);
-  if (!row) return res.status(404).json({ error: 'Сессия загрузки не найдена' });
-  if (row.status === 'completed' && row.video_id) return res.json({ id: row.video_id, status: 'processing', resumed: true });
-  if (row.status !== 'uploading') return res.status(409).json({ error: `Загрузка находится в состоянии ${row.status}` });
-
-  const tempPath = storage.localPath('upload-sessions',row.temp_name);
-  const actualSize = existsSync(tempPath) ? statSync(tempPath).size : 0;
-  if (actualSize !== Number(row.file_size)) {
-    db.prepare('UPDATE upload_sessions SET received_bytes=?,updated_at=? WHERE id=?').run(actualSize, now(), row.id);
-    return res.status(409).json({ error: 'Файл загружен не полностью', receivedBytes: actualSize, fileSize: Number(row.file_size) });
-  }
-  if (!looksLikeVideo(tempPath)) return res.status(400).json({ error: 'Содержимое файла не похоже на поддерживаемое видео MP4/WebM/HLS' });
-
-  const extension = safeVideoExtensionFromMetadata(row.file_name, row.mime_type);
-  const finalVideoName = `${Date.now()}-${uid()}${extension}`;
-  const finalVideoPath = storage.localPath('uploads',finalVideoName);
-  let finalThumbName = '';
-  let finalThumbPath = '';
-  const thumbnailTempPath = row.thumbnail_temp_name ? storage.localPath('upload-sessions',row.thumbnail_temp_name) : '';
-
-  try {
-    db.prepare(`UPDATE upload_sessions SET status='assembling',updated_at=? WHERE id=?`).run(now(), row.id);
-    await storage.move('upload-sessions',[row.temp_name],'uploads',[finalVideoName]);
-
-    if (thumbnailTempPath && existsSync(thumbnailTempPath)) {
-      if (!looksLikeImage(thumbnailTempPath)) throw new Error('Обложка повреждена или имеет неподдерживаемый формат');
-      const thumbExt = extname(row.thumbnail_temp_name).toLowerCase();
-      finalThumbName = `${Date.now()}-${uid()}${['.png', '.webp'].includes(thumbExt) ? thumbExt : '.jpg'}`;
-      finalThumbPath = storage.localPath('uploads',finalThumbName);
-      await storage.move('upload-sessions',[row.thumbnail_temp_name],'uploads',[finalThumbName]);
-    }
-
-    const user = (req as any).user;
-    const id = uid();
-    const jobId = uid();
-    const stamp = now();
-    const sourceUrl = storage.publicUrl('uploads',finalVideoName);
-    let tags: string[] = [];
-    try { tags = parseTags(JSON.parse(row.tags || '[]'), true); } catch { tags = parseTags(undefined, true); }
-
-    let transactionOpen = false;
-    try {
-      db.exec('BEGIN IMMEDIATE');
-      transactionOpen = true;
-      db.prepare(`INSERT INTO videos (
-        id,creator_id,title,description,video_url,thumbnail_url,category,visibility,status,published_at,created_at,
-        original_video_url,hls_master_url,processing_progress,processing_stage,updated_at,thumbnail_source
-      ) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-        id, user.id, cleanText(row.title, 140), cleanText(row.description), sourceUrl,
-        finalThumbName ? storage.publicUrl('uploads',finalThumbName) : '/video-placeholder.svg',
-        row.category, row.visibility, 'processing', stamp, stamp,
-        sourceUrl, '', 0, 'queued', stamp, finalThumbName ? 'upload' : 'auto'
-      );
-      setVideoTags(id, tags, 'user');
-      db.prepare(`INSERT INTO processing_jobs (id,video_id,creator_id,type,status,stage,progress,priority,attempts,queued_at) VALUES (?,?,?,'transcode','queued','queued',0,0,0,?)`)
-        .run(jobId, id, user.id, stamp);
-      db.prepare(`INSERT INTO processing_job_events (id,job_id,video_id,event_type,stage,progress,message,created_at) VALUES (?,?,?,?,?,?,?,?)`)
-        .run(uid(), jobId, id, 'queued', 'queued', 0, 'Видео загружено и поставлено в очередь', stamp);
-      notify(user.id, 'video_queued', `«${cleanText(row.title, 140)}» полностью загружено и поставлено в очередь обработки.`, { targetType: 'video', targetId: id });
-      db.prepare(`UPDATE upload_sessions SET status='completed',video_id=?,received_bytes=?,updated_at=?,error=NULL WHERE id=?`)
-        .run(id, actualSize, stamp, row.id);
-      db.exec('COMMIT');
-      transactionOpen = false;
-    } catch (error) {
-      if (transactionOpen) db.exec('ROLLBACK');
-      throw error;
-    }
-
-    res.status(201).json({ id, jobId, status: 'processing', source: 'chunked', bytes: actualSize });
-  } catch (error) {
-    try {
-      if (existsSync(finalVideoPath) && !existsSync(tempPath)) await storage.move('uploads',[finalVideoName],'upload-sessions',[row.temp_name]);
-      if (finalThumbPath && existsSync(finalThumbPath) && thumbnailTempPath && !existsSync(thumbnailTempPath)) await storage.move('uploads',[finalThumbName],'upload-sessions',[row.thumbnail_temp_name]);
-    } catch {}
-    db.prepare(`UPDATE upload_sessions SET status='uploading',error=?,updated_at=? WHERE id=?`).run(cleanText(error instanceof Error ? error.message : 'Ошибка завершения загрузки', 1000), now(), row.id);
-    fail(res, error);
-  }
-  });
+app.post('/api/studio/upload-sessions/:id/complete',uploadLimit,writeLimit,requireAuth,uploadSessionOwner,async(req,res)=>{
+  res.set('Cache-Control','private, no-store');
+  try{
+    const result=await finalization.complete(routeParam(req,'id'),(req as any).user.id);
+    res.status(result.statusCode).json(result.body);
+  }catch(error){sessionFailure(res,error);}
 });
 
 app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota, upload.fields([{ name: 'video', maxCount: 1 }, { name: 'thumbnail', maxCount: 1 }]), (req, res) => {
@@ -255,5 +181,11 @@ app.post('/api/studio/videos', uploadLimit, writeLimit, requireAuth, queueQuota,
     fail(res, error);
   }
 });
-return {startCleanup:sessions.startCleanup};
+return {startCleanup(){
+  // Recover before stale cleanup, never enqueue jobs automatically on startup.
+  const run=()=>void finalization.recover().then(()=>sessions.cleanup()).catch(error=>console.error('[upload] Ошибка восстановления или очистки:',error));
+  run();
+  const timer=setInterval(run,60*60*1000);timer.unref();
+  return ()=>clearInterval(timer);
+}};
 }

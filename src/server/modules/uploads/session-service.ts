@@ -23,7 +23,8 @@ export function createUploadSessionService({sessions,storage,now,uid,assertCateg
   function readLocked(id:string,userId:string){
     const row=sessions.find(id,userId);
     if(!row)return null;
-    if(['uploading','assembling'].includes(row.status)){
+    // During assembly the original may legitimately be in uploads.
+    if(row.status==='uploading'){
       const file=path(row.temp_name),size=existsSync(file)?statSync(file).size:0;
       if(size!==Number(row.received_bytes||0)){
         const stamp=now();sessions.progress(id,userId,size,stamp);
