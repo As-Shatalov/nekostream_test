@@ -15,6 +15,7 @@ export type RouteDependencies = {
   signUser: typeof import('../auth.ts').signUser;
   setAuthCookie: typeof import('../auth.ts').setAuthCookie;
   writeLimit: RequestHandler;
+  analyticsLimit: RequestHandler;
   authLimit: RequestHandler;
   profileService: ReturnType<typeof import('../modules/profile/service.ts').createProfileService>;
   analyticsService: ReturnType<typeof import('../modules/views/analytics-service.ts').createAnalyticsService>;
