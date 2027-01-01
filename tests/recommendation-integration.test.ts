@@ -182,3 +182,26 @@ test('only eligible experimental feeds receive signed control and treatment expo
     assert.ok((await service.feed(filters,{id:a})).videos.every(v=>!v.recommendation_exposure));
   }finally{f.db.close();}
 });
+
+test('enhanced signals are opt-in, require matching snapshot and preserve shadow/control and global stop',async()=>{
+  const f=fixture();try{
+    assert.equal(f.integration.status().settings.enhancedSignals,false);
+    f.store.update('GLOBAL',0,{mode:'preview',absoluteWeight:.5,maxAdjustment:.25},'admin');
+    const id=Array.from({length:1000},(_,i)=>'account'+i).find(id=>experimentBucket(id)<10)!;
+    f.integration.refresh();
+    f.integration.update({mode:'experimental',weight:1,experimentPercent:10,enhancedSignals:true},()=>{});
+    const rows=await f.repo.feed(filters),legacy=rankRecommendations(rows,context,at);
+    assert.deepEqual((await f.service.feed(filters,{id})).videos,legacy);
+    f.setTime(at+60001);f.integration.refresh();
+    assert.equal(f.integration.status().version,'watch-quality-v2');
+    assert.ok(f.integration.status().snapshot.extras);
+    const before=rankRecommendations(rows,context,at+60001);
+    const treatment=(await f.service.feed(filters,{id})).videos;
+    assert.ok(treatment.some((v,i)=>v.recommendation_score!==before[i]?.recommendation_score||v.id!==before[i]?.id));
+    assert.deepEqual((await f.service.feed(filters,null)).videos,before);
+    f.integration.update({mode:'shadow',weight:1,experimentPercent:10},()=>{});
+    assert.deepEqual((await f.service.feed(filters,{id})).videos,before);
+    f.integration.update({mode:'legacy',weight:0,experimentPercent:0},()=>{});
+    assert.equal(f.integration.status().settings.enhancedSignals,false);
+  }finally{f.db.close();}
+});

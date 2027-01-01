@@ -53,5 +53,9 @@ jobs:
         if: matrix.os == 'ubuntu-latest' && matrix.node == 22
         run: npm run benchmark:analytics -- 10000 10
 
+      - name: Recommendation resource benchmark
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        run: npm run benchmark:recommendations -- 10
+
       - name: TypeScript and Vite build
         run: npm run build
