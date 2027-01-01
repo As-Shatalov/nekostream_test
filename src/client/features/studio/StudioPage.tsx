@@ -5,6 +5,7 @@ import { api, fmt, uploadForm, uploadVideoChunks, type ChunkUploadSession } from
 import { type VideoT, type CategoryT } from '../../types.ts';
 import { PageLoader, ErrorBox, SafeThumb, SectionTitle, Stat } from '../../components/common.tsx';
 import { fallbackCategories } from '../../constants.ts';
+import { AnalyticsReport } from '../analytics/AnalyticsReport.tsx';
 import { stageLabel } from './stage-label.ts';
 
 type UploadPhase = 'idle' | 'checking' | 'ready' | 'uploading' | 'queued' | 'success' | 'error';
@@ -270,7 +271,8 @@ export function StudioPage() {
   return <div className="page studio-page">
     <SectionTitle icon={<BarChart3 />} title="Creator Studio" sub="Загрузка, очередь, обложки из видео и аппаратное кодирование" />
     {transcoderInfo && <div className="transcoder-runtime"><span className={transcoderInfo.encoderKind === 'gpu' ? 'runtime-chip gpu' : 'runtime-chip cpu'}>{transcoderInfo.encoderKind === 'gpu' ? 'GPU' : 'CPU'}</span><div><strong>{transcoderInfo.ready ? transcoderInfo.encoderLabel : 'Инициализация транскодера…'}</strong><span>{transcoderInfo.workers} worker{transcoderInfo.workers === 1 ? '' : 's'} · VIDEO_ENCODER={transcoderInfo.requestedEncoder}</span></div></div>}
-    {analytics && <div className="stat-grid"><Stat n={analytics.views} label="Просмотры" /><Stat n={analytics.followers} label="Подписчики" /><Stat n={analytics.watch_seconds} label="Секунд просмотра" /><Stat n={Math.round(analytics.avg_completion * 100) + '%'} label="Среднее досматривание" /></div>}
+    <AnalyticsReport endpoint="/api/studio/analytics/report" title="Статистика канала" showTop />
+    {analytics && <div className="stat-grid"><Stat n={analytics.views} label="Просмотры" /><Stat n={analytics.followers} label="Подписчики" /><Stat n={analytics.watch_seconds} label="Секунд просмотра" /><Stat n={Math.round(analytics.avg_completion * 100) + '%'} label="Оценка среднего просмотра (за всё время)" /></div>}
     <div className="studio-grid studio-grid-modern">
       <section className="panel upload-panel">
         <div className="panel-heading"><div><h2>Загрузить видео</h2><p>Сначала файл принимается сервером, затем попадает в справедливую очередь FFmpeg. Публикация произойдёт после обработки либо в исходном качестве, если FFmpeg не установлен.</p></div><span className={`upload-state ${phase}`}><span />{phaseTitle}</span></div>
@@ -417,9 +419,10 @@ export function VideoAnalyticsPage() {
       <Link className="secondary" to={`/video/${data.video.id}`}><Play />Открыть видео</Link>
     </div>
 
+    <AnalyticsReport endpoint={'/api/studio/videos/'+encodeURIComponent(String(id))+'/analytics/report'} title="Просматриваемость видео" />
     <div className="stat-grid analytics-stats">
-      <Stat n={s.public_views} label="Засчитанные просмотры" />
-      <Stat n={s.credited_viewers} label="Уникальные зрители" />
+      <Stat n={s.public_views} label="Публичный счётчик (за всё время)" />
+      <Stat n={s.credited_viewers} label="Различные ключи зрителей (за всё время)" />
       <Stat n={clock(s.watch_seconds)} label="Общее время просмотра" />
       <Stat n={clock(s.avg_watch_seconds)} label="Средний просмотр" />
       <Stat n={`${Math.round(Number(s.avg_completion || 0) * 100)}%`} label="Среднее досматривание" />
@@ -456,7 +459,7 @@ export function VideoAnalyticsPage() {
       <div className="panel-heading">
         <div>
           <h2>Последние 7 дней</h2>
-          <p>Публичные просмотры и накопленное время просмотра по дням.</p>
+          <p>Прежний отчёт: зачёты и накопленное время сессий, привязанные к дате зачёта или начала.</p>
         </div>
       </div>
       {data.daily.length ? <div className="table-wrap"><table>
