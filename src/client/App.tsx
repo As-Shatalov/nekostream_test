@@ -356,7 +356,7 @@ function HomePage() {
       <div className="home-main">
         {streams.length > 0 && <section className="home-live"><SectionTitle icon={<Radio />} title="Сейчас в эфире" sub="Живые стримы прямо сейчас" more="/live" /><div className="live-strip">{streams.map(s => <Link className="live-card" to={`/stream/${s.id}`} key={s.id}><div><SafeThumb src={s.thumbnail_url} alt={`Обложка стрима: ${s.title}`} /><span className="live-badge">LIVE</span><span className="viewers"><Eye />{fmt(s.viewer_count)}</span></div><strong>{s.title}</strong><small>{s.creator_name} · {s.category}</small></Link>)}</div></section>}
         <div className="category-row">{['Все', ...categories].map(c => <button key={c} className={category === c ? 'on' : ''} onClick={() => setCategory(c)}>{c}</button>)}</div>
-        <section><SectionTitle icon={<Sparkles />} title="Для тебя" sub="Смешиваем свежесть, интересы и активность зрителей" /><VideoGrid videos={videos} /></section>
+        <section><SectionTitle icon={<Sparkles />} title="Для тебя" sub="Смешиваем свежесть, интересы и активность зрителей" /><VideoGrid videos={videos} source="recommended" /></section>
       </div>
       <aside className="home-sidebar">
         <div className="hero home-hero" style={{ backgroundImage: `linear-gradient(90deg,rgba(5,16,40,.92),rgba(5,16,40,.2)),url(${hero?.thumbnail_url || 'https://picsum.photos/seed/nekoh/1600/800'})` }}><div><span className="eyebrow">РЕКОМЕНДУЕМ СЕГОДНЯ</span><h1>{hero?.title || 'NekoStream'}</h1><p>{hero?.description || 'Видео, стримы и авторы в одном живом пространстве.'}</p>{hero && <Link className="primary" to={`/video/${hero.id}`}><Play />Смотреть</Link>}</div></div>
@@ -370,7 +370,7 @@ function TopPage() {
   const [window, setWindow] = useState('7d');
   const [videos, setVideos] = useState<VideoT[]>([]);
   useEffect(() => { api(`/api/videos/top?window=${window}`).then((r: any) => setVideos(r.videos)); }, [window]);
-  return <div className="page"><SectionTitle icon={<Sparkles />} title="Топ видео" sub="Рейтинг учитывает просмотры и скорость набора аудитории" /><div className="segmented"><button onClick={() => setWindow('24h')} className={window === '24h' ? 'on' : ''}>24 часа</button><button onClick={() => setWindow('7d')} className={window === '7d' ? 'on' : ''}>7 дней</button><button onClick={() => setWindow('all')} className={window === 'all' ? 'on' : ''}>Всё время</button></div><VideoGrid videos={videos} ranked /></div>;
+  return <div className="page"><SectionTitle icon={<Sparkles />} title="Топ видео" sub="Рейтинг учитывает просмотры и скорость набора аудитории" /><div className="segmented"><button onClick={() => setWindow('24h')} className={window === '24h' ? 'on' : ''}>24 часа</button><button onClick={() => setWindow('7d')} className={window === '7d' ? 'on' : ''}>7 дней</button><button onClick={() => setWindow('all')} className={window === 'all' ? 'on' : ''}>Всё время</button></div><VideoGrid videos={videos} ranked source="top" /></div>;
 }
 
 
@@ -537,6 +537,8 @@ function CommentCard({
 
 function VideoPage() {
   const { id } = useParams();
+  const navigation=useLocation();
+  const impressionId=typeof navigation.state?.impressionId==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(navigation.state.impressionId)?navigation.state.impressionId:undefined;
   const { user } = useAuth();
   const [data, setData] = useState<any>(null);
   const [comments, setComments] = useState<CommentT[]>([]);
@@ -737,6 +739,7 @@ function VideoPage() {
     <VideoPlayer
       url={v.video_url}
       videoId={v.id}
+      impressionId={v.id===id?impressionId:undefined}
       variants={data.variants || []}
       poster={v.thumbnail_url}
       onViewCounted={publicViews => setData((current: any) => current ? { ...current, video: { ...current.video, views: publicViews } } : current)}
@@ -793,7 +796,7 @@ function VideoPage() {
       />)}</div>
       {!topComments.length && <div className="empty compact">Комментариев пока нет. Можно оставить первый.</div>}
     </section>
-  </div><aside className="related"><h3>Дальше</h3>{data.related.map((r: VideoT) => <VideoCard key={r.id} v={r} />)}</aside></div></div>;
+  </div><aside className="related"><h3>Дальше</h3>{data.related.map((r: VideoT) => <VideoCard key={r.id} v={r} source="related" />)}</aside></div></div>;
 }
 
 function LivePage() {
@@ -836,7 +839,7 @@ function CreatorPage() {
 function SearchPage() {
   const [params] = useSearchParams(); const q = params.get('q') || ''; const [data, setData] = useState<any>({ videos: [], creators: [], tags: [] });
   useEffect(() => { api(`/api/search?q=${encodeURIComponent(q)}`).then(setData); }, [q]);
-  return <div className="page"><SectionTitle icon={<Search />} title={`Результаты: “${q}”`} />{data.tags.length > 0 && <div className="search-tags"><Tag />{data.tags.map((tag: any) => <Link key={tag.slug} to={`/search?q=${encodeURIComponent(tag.name)}`}>#{tag.name}<small>{tag.usage_count}</small></Link>)}</div>}{data.creators.length > 0 && <><h3>Авторы</h3><div className="creator-strip">{data.creators.map((c: any) => <Link to={`/creator/${c.username}`} key={c.id}><img src={c.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${c.username}`} /><strong>{c.display_name}</strong><small>{fmt(c.followers)} подписчиков</small></Link>)}</div></>}<SectionTitle title="Видео" /><VideoGrid videos={data.videos} /></div>;
+  return <div className="page"><SectionTitle icon={<Search />} title={`Результаты: “${q}”`} />{data.tags.length > 0 && <div className="search-tags"><Tag />{data.tags.map((tag: any) => <Link key={tag.slug} to={`/search?q=${encodeURIComponent(tag.name)}`}>#{tag.name}<small>{tag.usage_count}</small></Link>)}</div>}{data.creators.length > 0 && <><h3>Авторы</h3><div className="creator-strip">{data.creators.map((c: any) => <Link to={`/creator/${c.username}`} key={c.id}><img src={c.avatar_url || `https://api.dicebear.com/9.x/thumbs/svg?seed=${c.username}`} /><strong>{c.display_name}</strong><small>{fmt(c.followers)} подписчиков</small></Link>)}</div></>}<SectionTitle title="Видео" /><VideoGrid videos={data.videos} source="search" /></div>;
 }
 
 function LibraryPage({ kind }: { kind: 'favorites' | 'watch-later' | 'history' }) {
