@@ -73,6 +73,11 @@ export function initializeSchema(db:DatabaseSync) {
     // Non-unique for compatibility with historical duplicate session rows.
     db.exec('CREATE INDEX IF NOT EXISTS idx_views_session_identity ON video_views(video_id, session_id, viewer_key, created_at, id)');
     db.exec('CREATE INDEX IF NOT EXISTS idx_views_credited_time ON video_views(video_id, counted_at DESC) WHERE counted=1');
+    // Bound/report time-window scans and stable keyset pagination.
+    db.exec('CREATE INDEX IF NOT EXISTS idx_views_retention_page ON video_views(video_id,created_at DESC,id DESC)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_views_report_start ON video_views(created_at,video_id)');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_views_report_credit ON video_views(counted_at,video_id) WHERE counted=1');
+    db.exec('CREATE INDEX IF NOT EXISTS idx_videos_report_owner ON videos(creator_id,id)');
     // Rows created by v1-v5 may already have incremented videos.views using the old 5 second rule.
     // Mark them as credited so an old session cannot be credited a second time after upgrading.
     if (needsLegacyViewCredit) db.exec(`

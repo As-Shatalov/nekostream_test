@@ -27,10 +27,13 @@ export function AnalyticsReport({endpoint,title='Аналитика за пер�
   const error=failure?.key===key?failure.message:'';
   useEffect(()=>{
     const controller=new AbortController();
+    let disposed=false;
+    const timeout=window.setTimeout(()=>controller.abort(),15_000);
     api<Report>(endpoint+'?days='+days,{signal:controller.signal})
-      .then(data=>{if(!controller.signal.aborted)setResult({key,data});})
-      .catch(e=>{if(!controller.signal.aborted)setFailure({key,message:e.message});});
-    return ()=>controller.abort();
+      .then(data=>{if(!disposed&&!controller.signal.aborted){setFailure(null);setResult({key,data});}})
+      .catch(e=>{if(!disposed)setFailure({key,message:controller.signal.aborted?'Сервер не ответил за 15 секунд. Повторите запрос.':e.message});})
+      .finally(()=>window.clearTimeout(timeout));
+    return ()=>{disposed=true;window.clearTimeout(timeout);controller.abort();};
   },[endpoint,days,refresh,key]);
   const max=Math.max(1,...(report?.daily.map(d=>d.creditedViews)??[]));
   return <section className="panel" style={{marginBottom:16}}>

@@ -1,3 +1,4 @@
+import {assertReportRows,MAX_REPORT_ROWS} from './budget.ts';
 import {readRetention} from './retention.ts';
 import type {DatabaseSync,SQLInputValue} from 'node:sqlite';
 import {inTransaction} from '../../database/transaction.ts';
@@ -6,7 +7,7 @@ import type {ReportingRepository,CreditMetrics,SessionMetrics,DailyMetrics,TopVi
 
 /** Read-only reporting over the existing video_views ledger. No new event
  * collection, identity storage or second public counter. */
-export function createReportingRepository(db:DatabaseSync):ReportingRepository {
+export function createReportingRepository(db:DatabaseSync,maxRows=MAX_REPORT_ROWS):ReportingRepository {
   return {
     read(scope,period){
       return inTransaction(db,'read',()=>{
@@ -17,6 +18,12 @@ export function createReportingRepository(db:DatabaseSync):ReportingRepository {
         // Credit time and session start are deliberately separate clocks.
         const credit=from+" AND vv.counted=1 AND vv.counted_at>=? AND vv.counted_at<?";
         const started=from+' AND vv.created_at>=? AND vv.created_at<?';
+        // Reject oversized cohorts rather than returning misleading truncated totals.
+        // Count only up to the first row over the limit, inside the same read snapshot.
+        for(const cohort of [credit,started]){
+          const count=Number(db.prepare('SELECT COUNT(*) c FROM (SELECT 1'+cohort+' LIMIT ?)').get(...args,maxRows+1)?.c??0);
+          assertReportRows(count,maxRows);
+        }
         const creditColumns="COUNT(*) creditedViews,COUNT(DISTINCT NULLIF(vv.viewer_key,'')) distinctViewerKeys";
         const sessionColumns='COUNT(*) startedSessions,COALESCE(SUM(MAX(0,vv.watch_seconds)),0) watchSecondsForStartedSessions';
         const validCompletion='v.duration_seconds>0 AND vv.completion>=0 AND vv.completion<=1';

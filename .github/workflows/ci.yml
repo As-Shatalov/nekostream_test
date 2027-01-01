@@ -49,5 +49,9 @@ jobs:
       - name: Run unit tests
         run: npm test
 
+      - name: Analytics resource benchmark
+        if: matrix.os == 'ubuntu-latest' && matrix.node == 22
+        run: npm run benchmark:analytics -- 10000 10
+
       - name: TypeScript and Vite build
         run: npm run build
