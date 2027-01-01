@@ -7,6 +7,7 @@ import {updateVideoRegionRule} from '../src/server/region-store.ts';
 import {createVideoRepository} from '../src/server/modules/videos/repository.ts';
 import {createVideoService} from '../src/server/modules/videos/service.ts';
 import {rankRecommendations,previewWatchQualityAdjustment} from '../src/server/modules/videos/recommendations.ts';
+import {createExposureSigner} from '../src/server/modules/analytics/recommendation-exposure.ts';
 import {createExperimentStore} from '../src/server/modules/videos/experiment-store.ts';
 import {buildRecommendationSnapshot,MAX_SNAPSHOT_ROWS,SNAPSHOT_TTL_MS} from '../src/server/modules/analytics/recommendation-snapshot.ts';
 import {createRecommendationIntegration,experimentBucket,RefreshCooldownError,recommendationSettingsSchema} from '../src/server/modules/analytics/recommendation-integration.ts';
@@ -147,5 +148,37 @@ test('automatic budget refusal backs off; manual refresh remains an explicit ove
     assert.equal(f.integration.status().automatic.lastSource,'manual');
     f.store.update('GLOBAL',1,{mode:'off',absoluteWeight:.5,maxAdjustment:.25},'admin');
     assert.equal(f.integration.autoRefreshTick(),'disabled');
+  }finally{f.db.close();}
+});
+
+test('only eligible experimental feeds receive signed control and treatment exposure tokens',async()=>{
+  const f=fixture();try{
+    const signer=createExposureSigner();
+    const integration=createRecommendationIntegration(f.db,config,()=>at,f.store,signer);
+    const service=createVideoService({videos:f.repo,clock:()=>at,recommendations:integration});
+    integration.refresh();
+    f.store.update('GLOBAL',0,{mode:'preview',absoluteWeight:.5,maxAdjustment:.25},'admin');
+    const accounts=Array.from({length:1000},(_,i)=>'account'+i);
+    const a=accounts.find(id=>experimentBucket(id)<10)!;
+    const b=accounts.find(id=>experimentBucket(id)>=10)!;
+    integration.update({mode:'shadow',weight:1,experimentPercent:10},()=>{});
+    assert.ok((await service.feed(filters,{id:a})).videos.every(v=>!v.recommendation_exposure));
+    integration.update({mode:'experimental',weight:1,experimentPercent:10},()=>{});
+    const treatment=(await service.feed(filters,{id:a})).videos;
+    const control=(await service.feed(filters,{id:b})).videos;
+    assert.ok(treatment.length>0&&control.length>0);
+    for(const [rows,id,arm] of [[treatment,a,'treatment'],[control,b,'control']] as const){
+      for(const row of rows){
+        assert.equal(typeof row.recommendation_exposure,'string');
+        assert.equal(signer.verify(String(row.recommendation_exposure),id,row.id,config.region,at)?.arm,arm);
+      }
+    }
+    const token=treatment[0].recommendation_exposure;
+    assert.equal(signer.verify(String(token),a,treatment[0].id,config.region,at)?.experiment,
+      signer.verify(String(control[0].recommendation_exposure),b,control[0].id,config.region,at)?.experiment);
+    assert.ok((await service.feed(filters,null)).videos.every(v=>!v.recommendation_exposure));
+    assert.ok((await service.feed({...filters,sort:'latest'},{id:a})).videos.every(v=>!v.recommendation_exposure));
+    f.store.update('GLOBAL',1,{mode:'off',absoluteWeight:.5,maxAdjustment:.25},'admin');
+    assert.ok((await service.feed(filters,{id:a})).videos.every(v=>!v.recommendation_exposure));
   }finally{f.db.close();}
 });
