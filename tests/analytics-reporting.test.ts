@@ -125,7 +125,7 @@ test('quality sample requires enough distinct pairs; empty data is unknown',()=>
     assert.equal(f.service.report({ownerId:'owner',videoId:'a'},7)?.recommendationSignal?.sufficient,false);
     f.session('q19','a','k19',t('2026-02-23'),t('2026-02-23'),50,.5);
     const signal=f.service.report({ownerId:'owner',videoId:'a'},7)?.recommendationSignal;
-    assert.deepEqual(signal,{version:'watch-quality-v1',mode:'shadow',minimumPairs:20,sufficient:true,averageWatchSeconds:50,averagePercentageViewed:50});
+    assert.deepEqual(signal,{version:'watch-quality-v1',mode:'offline-preview',minimumPairs:20,sufficient:true,averageWatchSeconds:50,averagePercentageViewed:50});
   }finally{f.db.close();}
 });
 test('platform report shares definitions, deduplicates audience across owners and returns no video titles',()=>{
