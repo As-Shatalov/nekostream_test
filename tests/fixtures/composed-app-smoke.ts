@@ -216,6 +216,10 @@ try {
   assert.equal(videoReport.data.summary.startedSessions,1);
   assert.equal(videoReport.data.summary.watchSecondsForStartedSessions,5);
   assert.deepEqual(videoReport.data.traffic.overall,{impressions:1,clicks:1,creditedViews:0,ctr:100});
+  assert.equal(videoReport.data.comparison.groups.length,2);
+  assert.ok(videoReport.data.comparison.groups.every((g:any)=>g.status==='insufficient'&&g.sample===null));
+  assert.deepEqual(videoReport.data.insights,[]);
+  assert.equal(report.data.comparison,null);
   assert.equal(videoReport.data.retention.sampleSessions,1);
   assert.equal(videoReport.data.retention.averageCoveragePercent,5);
   assert.equal(videoReport.data.retention.points[4].coveragePercent,100);
