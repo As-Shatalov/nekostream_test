@@ -18,6 +18,7 @@ export function createReportingService(repository:ReportingRepository,clock=Date
         daily:period.dates.map(day=>({day,creditedViews:credits.get(day)?.creditedViews??0,distinctViewerKeys:credits.get(day)?.distinctViewerKeys??0,startedSessions:sessions.get(day)?.startedSessions??0,watchSecondsForStartedSessions:sessions.get(day)?.watchSecondsForStartedSessions??0})),
         topVideos:snapshot.topVideos,
         quality:snapshot.quality,
+        retention:snapshot.retention,
         recommendationSignal:scope.videoId===undefined?null:recommendationWatchSignal(snapshot.quality.overall),
         definitions:{credits:'counted_at',sessions:'session_start',watchTime:'cumulative_session_snapshot',audience:'distinct_nonempty_viewer_keys',completion:'estimated_session_time_fraction',day:'UTC'}
       };
