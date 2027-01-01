@@ -1,5 +1,6 @@
 import type { Request, Response, NextFunction } from 'express';
 import type { RouteDependencies } from '../../http/route-dependencies.ts';
+import { activeJobCount,MAX_ACTIVE_JOBS,QUEUE_FULL_MESSAGE } from '../processing/repository.ts';
 import { cleanText } from '../../http/helpers.ts';
 
 export function parseTags(raw: unknown, fallback = false) {
@@ -16,8 +17,8 @@ function assertCategory(name: string) {
 }
 function queueQuota(req: Request, res: Response, next: NextFunction) {
   const user = (req as any).user;
-  const count = Number((db.prepare(`SELECT COUNT(*) c FROM processing_jobs WHERE creator_id=? AND status IN ('queued','processing')`).get(user.id) as any).c || 0);
-  if (count >= 5) return res.status(429).json({ error: 'У вас уже 5 видео в очереди/обработке. Дождитесь хотя бы одного результата.' });
+  const count=activeJobCount(db,user.id);
+  if(count>=MAX_ACTIVE_JOBS)return res.status(429).json({error:QUEUE_FULL_MESSAGE});
   next();
 }
 return {assertCategory,queueQuota};

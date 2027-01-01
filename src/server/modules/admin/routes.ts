@@ -1,3 +1,4 @@
+import { QueueError } from '../processing/repository.ts';
 import type { Express } from 'express';
 import type { RouteDependencies } from '../../http/route-dependencies.ts';
 import { routeParam, fail, cleanText } from '../../http/helpers.ts';
@@ -5,8 +6,8 @@ import { z } from 'zod';
 import { normalizeBugClientContext, hydrateBugReport } from '../bugs/context.ts';
 import { createBugEvents } from '../bugs/events.ts';
 
-export function registerAdminRoutes(app:Express,deps:Pick<RouteDependencies,'db'|'requireRole'|'now'|'uid'|'audit'|'notify'|'slugify'|'requestTranscodeCancel'>) {
-const {db,requireRole,now,uid,audit,notify,slugify,requestTranscodeCancel}=deps;
+export function registerAdminRoutes(app:Express,deps:Pick<RouteDependencies,'db'|'requireRole'|'now'|'uid'|'audit'|'notify'|'slugify'|'processingService'>) {
+const {db,requireRole,now,uid,audit,notify,slugify,processingService}=deps;
 const {bugEvents,addBugEvent}=createBugEvents({db,uid,now});
 // ADMIN
 app.get('/api/admin/dashboard', ...requireRole('admin'), (_req, res) => {
@@ -112,35 +113,13 @@ app.get('/api/admin/processing', ...requireRole('admin'), (_req, res) => {
   const jobs = db.prepare(`SELECT pj.*,v.title,u.display_name creator_name FROM processing_jobs pj JOIN videos v ON v.id=pj.video_id JOIN users u ON u.id=pj.creator_id ORDER BY CASE pj.status WHEN 'processing' THEN 0 WHEN 'queued' THEN 1 WHEN 'failed' THEN 2 ELSE 3 END,pj.queued_at DESC LIMIT 200`).all();
   res.json({ jobs });
 });
-app.post('/api/admin/processing/:id/retry', ...requireRole('admin'), (req, res) => {
-  const actor = (req as any).user;
-  const job = db.prepare('SELECT * FROM processing_jobs WHERE id=?').get(routeParam(req, 'id')) as any;
-  if (!job) return res.status(404).json({ error: 'Задание не найдено' });
-  const stamp = now();
-  db.prepare(`UPDATE processing_jobs SET status='queued',stage='queued',progress=0,error=NULL,technical_error='',encoder_name='',encoder_kind='',fallback_used=0,cancel_requested=0,worker_id=NULL,started_at=NULL,completed_at=NULL,queued_at=? WHERE id=?`).run(stamp, job.id);
-  db.prepare(`UPDATE videos SET status='processing',processing_stage='queued',processing_progress=0,processing_error=NULL,updated_at=? WHERE id=?`).run(stamp, job.video_id);
-  db.prepare(`INSERT INTO processing_job_events (id,job_id,video_id,event_type,stage,progress,message,created_at) VALUES (?,?,?,?,?,?,?,?)`).run(uid(), job.id, job.video_id, 'retry', 'queued', 0, `Admin ${actor.username} повторил задачу`, stamp);
-  audit(actor.id, 'admin.processing.retry', 'video', job.video_id, { jobId: job.id });
-  res.json({ ok: true });
+app.post('/api/admin/processing/:id/retry',...requireRole('admin'),(req,res)=>{
+  try{res.json(processingService.adminRetry(routeParam(req,'id'),(req as any).user));}
+  catch(error){fail(res,error,error instanceof QueueError?error.status:400);}
 });
-
-app.post('/api/admin/processing/:id/cancel', ...requireRole('admin'), (req, res) => {
-  const actor = (req as any).user;
-  const job = db.prepare('SELECT * FROM processing_jobs WHERE id=?').get(routeParam(req, 'id')) as any;
-  if (!job) return res.status(404).json({ error: 'Задание не найдено' });
-  if (!['queued', 'processing'].includes(String(job.status))) return res.status(409).json({ error: 'Это задание уже нельзя отменить' });
-  if (job.status === 'queued') {
-    const stamp = now();
-    db.prepare(`UPDATE processing_jobs SET status='cancelled',stage='cancelled',cancel_requested=0,completed_at=?,worker_id=NULL WHERE id=?`).run(stamp, job.id);
-    const moderated = db.prepare('SELECT moderation_state FROM videos WHERE id=?').get(job.video_id) as any;
-    const finalStatus = String(moderated?.moderation_state || 'active') === 'removed' ? 'blocked' : 'published';
-    db.prepare(`UPDATE videos SET video_url=original_video_url,status=?,processing_stage='cancelled',processing_error=NULL,updated_at=? WHERE id=?`).run(finalStatus, stamp, job.video_id);
-    db.prepare(`INSERT INTO processing_job_events (id,job_id,video_id,event_type,stage,progress,message,created_at) VALUES (?,?,?,?,?,?,?,?)`).run(uid(), job.id, job.video_id, 'cancelled', 'cancelled', Number(job.progress || 0), `Отменено администратором @${actor.username}`, stamp);
-  } else {
-    requestTranscodeCancel(job.id);
-  }
-  audit(actor.id, 'admin.processing.cancel', 'video', job.video_id, { jobId: job.id });
-  res.json({ ok: true });
+app.post('/api/admin/processing/:id/cancel',...requireRole('admin'),(req,res)=>{
+  try{processingService.cancel(routeParam(req,'id'),(req as any).user,true);res.json({ok:true});}
+  catch(error){fail(res,error,error instanceof QueueError?error.status:400);}
 });
 
 app.get('/api/admin/categories', ...requireRole('admin'), (_req, res) => res.json({ categories: db.prepare('SELECT * FROM categories ORDER BY sort_order,name').all() }));
