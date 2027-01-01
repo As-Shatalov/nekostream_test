@@ -1,5 +1,8 @@
 import {createRecommendationIntegration} from './modules/analytics/recommendation-integration.ts';
 import {registerRecommendationAnalyticsRoutes} from './modules/analytics/recommendation-routes.ts';
+import {createExperimentStore} from './modules/videos/experiment-store.ts';
+import {createExperimentService} from './modules/videos/experiment-service.ts';
+import {registerExperimentRoutes} from './modules/videos/experiment-routes.ts';
 import {registerTrafficRoutes} from './modules/analytics/traffic-routes.ts';
 import {createTrafficCollector} from './modules/analytics/traffic.ts';
 import {createReportBudgetMiddleware} from './modules/analytics/budget.ts';
@@ -99,7 +102,8 @@ registerAuthRoutes(app, { accountService, optionalUser, signUser, setAuthCookie,
 
 registerIdentityRoutes(app, { db, phoneRegionService, requireAuth, phoneSmsLimit, writeLimit });
 
-const recommendations=createRecommendationIntegration(db,discoveryConfig);
+const experimentStore=createExperimentStore(db,audit,now);
+const recommendations=createRecommendationIntegration(db,discoveryConfig,Date.now,experimentStore);
 const videoService=createVideoService({videos:createVideoRepository(db,discoveryConfig,playbackConfig),recommendations});
 registerRecommendationAnalyticsRoutes(app,{requireRole,writeLimit,audit,integration:recommendations});
 registerVideosRoutes(app, { videoService, optionalUser });
@@ -131,7 +135,9 @@ const {startCleanup: startUploadCleanup} = registerUploadsRoutes(app, { db,requi
 
 const analyticsLimit=createReportBudgetMiddleware();
 const analyticsService=createAnalyticsService(createAnalyticsRepository(db));
-registerAnalyticsRoutes(app,{requireAuth,requireRole,analyticsLimit,reporting:createReportingService(createReportingRepository(db,undefined,discoveryConfig))});
+const reporting=createReportingService(createReportingRepository(db,undefined,discoveryConfig));
+registerAnalyticsRoutes(app,{requireAuth,requireRole,analyticsLimit,reporting});
+registerExperimentRoutes(app,{requireRole,writeLimit,analyticsLimit,store:experimentStore,service:createExperimentService(db,experimentStore,reporting,discoveryConfig)});
 registerTrafficRoutes(app,{optionalUser,collector:createTrafficCollector(db,discoveryConfig)});
 const processingService=createProcessingService({queue:createProcessingRepository(db,now,uid),now,uid,notify,audit,sourceExists:url=>existsSync(storage.localPathFromUrl('uploads',url)),signalCancel:signalTranscodeCancel});
 const studioService=createStudioService({repository:createStudioRepository({db,hydrateVideo,setVideoTags}),processing:processingService,now,assertCategory:createStudioHelpers({db}).assertCategory,

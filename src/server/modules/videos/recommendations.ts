@@ -20,16 +20,17 @@ export function rankRecommendations(videos:readonly Video[],context:Personalizat
   }).sort((a,b)=>b.recommendation_score-a.recommendation_score);
 }
 
-/** Experimental coefficient, computed during bounded snapshot refresh only.
- * The caller must supply an independent comparable reference. */
-export function previewWatchQualityAdjustment(sample:QualitySample,reference:QualitySample):number{
+/** Pure experimental adjustment over prepared aggregates. The caller must
+ * supply an independent comparable reference; never read the ledger here. */
+export function previewWatchQualityAdjustment(sample:QualitySample,reference:QualitySample,settings:{absoluteWeight:number;maxAdjustment:number}={absoluteWeight:.5,maxAdjustment:.25}):number{
   const valid=(x:QualitySample,min:number)=>Number.isInteger(x.viewerVideoPairs)&&x.viewerVideoPairs>=min
     && x.averageWatchSeconds!==null&&Number.isFinite(x.averageWatchSeconds)&&x.averageWatchSeconds>=0
     && x.averagePercentageViewed!==null&&Number.isFinite(x.averagePercentageViewed)&&x.averagePercentageViewed>=0&&x.averagePercentageViewed<=100;
   if(!valid(sample,MIN_QUALITY_PAIRS)||!valid(reference,100))return 0;
+  if(!Number.isFinite(settings.absoluteWeight)||settings.absoluteWeight<0||settings.absoluteWeight>1||!Number.isFinite(settings.maxAdjustment)||settings.maxAdjustment<0||settings.maxAdjustment>.25)return 0;
   const seconds=sample.averageWatchSeconds!,baseline=reference.averageWatchSeconds!;
   const absolute=(seconds-baseline)/Math.max(1,seconds+baseline);
   const relative=(sample.averagePercentageViewed!-reference.averagePercentageViewed!)/100;
   const confidence=sample.viewerVideoPairs/(sample.viewerVideoPairs+50);
-  return 0.25*confidence*(absolute+relative)/2;
+  return settings.maxAdjustment*confidence*(absolute*settings.absoluteWeight+relative*(1-settings.absoluteWeight)) || 0;
 }

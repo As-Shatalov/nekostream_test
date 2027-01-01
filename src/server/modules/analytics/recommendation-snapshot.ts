@@ -1,7 +1,6 @@
 import type {DatabaseSync} from 'node:sqlite';
 import {inTransaction} from '../../database/transaction.ts';
 import {discoveryVideoPredicate,type DiscoveryConfig} from '../../region-router.ts';
-import {previewWatchQualityAdjustment} from '../videos/recommendations.ts';
 import {MIN_QUALITY_PAIRS,type QualitySample} from './quality.ts';
 import {reportPeriod} from './period.ts';
 
@@ -11,7 +10,7 @@ export const SNAPSHOT_TTL_MS=15*60_000;
 export const REFRESH_COOLDOWN_MS=60_000;
 type Candidate={id:string;creator_id:string;category:string;duration_seconds:number};
 type Sample=Candidate&QualitySample;
-export type Feature=Candidate&{adjustment:number};
+export type Feature=Candidate&{sample:QualitySample;reference:QualitySample};
 export type Snapshot={at:number;status:'ready'|'budget';candidates:number;features:ReadonlyMap<string,Feature>};
 
 /** Bounded, local, credit-time sample; never called from a feed request.
@@ -57,7 +56,7 @@ export function buildRecommendationSnapshot(db:DatabaseSync,config:DiscoveryConf
       }
       const baseline={viewerVideoPairs:n,creditedSessions:sessions,averageWatchSeconds:seconds/n,averagePercentageViewed:percentage/n};
       features.set(target.id,{id:target.id,creator_id:target.creator_id,category:target.category,
-        duration_seconds:target.duration_seconds,adjustment:previewWatchQualityAdjustment(target,baseline)});
+        duration_seconds:target.duration_seconds,sample:{viewerVideoPairs:target.viewerVideoPairs,creditedSessions:target.creditedSessions,averageWatchSeconds:target.averageWatchSeconds,averagePercentageViewed:target.averagePercentageViewed},reference:baseline});
     }
     return {at,status:'ready',candidates:candidates.length,features};
   });

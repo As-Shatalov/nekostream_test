@@ -32,6 +32,7 @@ JWT_SECRET и PHONE_HASH_SECRET должны различаться; ключ т
 | `npm run test:retention` | Покрытие участков видео, перемотка, повторы и отчёт удержания ([руководство](ANALYTICS.md)) |
 | `npm run test:analytics-budget` | Ограничения памяти, частоты запросов, объёма отчётов и очистки ресурсов |
 | `npm run benchmark:analytics -- 10000 20` | Изолированный синтетический бенчмарк SQLite и трекера плеера; рабочая БД не используется ([руководство](ANALYTICS_RESOURCE_BUDGET.md)) |
+| `npm run test:recommendation-experiment` | Настройки экспериментальных рекомендаций, региональное наследование, аварийное отключение, аудит и предпросмотр ([руководство](RECOMMENDATION_EXPERIMENT.md)) |
 | `npm run test:insights` | Сопоставимые видео, размер выборки, подсказки и права доступа ([руководство](ANALYTICS_INSIGHTS.md)) |
 | `npm run test:traffic` | Показы, CTR, источники, атрибуция и лимиты ([руководство](ANALYTICS_TRAFFIC.md)) |
 | `npm run test:analytics` | Отчёты автора и администратора, просматриваемость, выборки и экспериментальные сигналы рекомендаций ([руководство](ANALYTICS.md)) |

@@ -6,7 +6,8 @@ import {DEFAULT_RECOMMENDATIONS} from '../src/server/region-policy.ts';
 import {updateVideoRegionRule} from '../src/server/region-store.ts';
 import {createVideoRepository} from '../src/server/modules/videos/repository.ts';
 import {createVideoService} from '../src/server/modules/videos/service.ts';
-import {rankRecommendations} from '../src/server/modules/videos/recommendations.ts';
+import {rankRecommendations,previewWatchQualityAdjustment} from '../src/server/modules/videos/recommendations.ts';
+import {createExperimentStore} from '../src/server/modules/videos/experiment-store.ts';
 import {buildRecommendationSnapshot,MAX_SNAPSHOT_ROWS,SNAPSHOT_TTL_MS} from '../src/server/modules/analytics/recommendation-snapshot.ts';
 import {createRecommendationIntegration,experimentBucket,RefreshCooldownError,recommendationSettingsSchema} from '../src/server/modules/analytics/recommendation-integration.ts';
 
@@ -25,10 +26,11 @@ function fixture(){
   video('target','owner',100);
   for(let i=0;i<10;i++)video('peer'+i,['a','b','c','d','e'][i%5],10);
   let now=at;
-  const integration=createRecommendationIntegration(db,config,()=>now);
+  const store=createExperimentStore(db,()=>{});
+  const integration=createRecommendationIntegration(db,config,()=>now,store);
   const repo=createVideoRepository(db,config,{...config,playbackEnabled:true});
   const service=createVideoService({videos:repo,clock:()=>now,recommendations:integration});
-  return {db,video,integration,repo,service,setTime:(time:number)=>{now=time;}};
+  return {db,video,integration,repo,service,store,setTime:(time:number)=>{now=time;}};
 }
 test('snapshot uses independent comparable public peers and minimum samples',()=>{
   const f=fixture();try{
@@ -38,7 +40,8 @@ test('snapshot uses independent comparable public peers and minimum samples',()=
     f.video('hidden','a',100);updateVideoRegionRule(f.db,'hidden','EU','hidden','','admin');
     const snapshot=buildRecommendationSnapshot(f.db,config,at);
     assert.equal(snapshot.status,'ready');
-    assert.ok(snapshot.features.get('target')!.adjustment>0);
+    const feature=snapshot.features.get('target')!;
+    assert.ok(previewWatchQualityAdjustment(feature.sample,feature.reference)>0);
     for(const id of ['private','hidden','small'])assert.equal(snapshot.features.has(id),false);
     f.db.exec("UPDATE videos SET visibility='private' WHERE id='peer0'");
     assert.equal(buildRecommendationSnapshot(f.db,config,at).features.has('target'),false);
@@ -52,6 +55,9 @@ test('legacy and shadow return identical feed; stable bounded experiment changes
     f.integration.refresh();
     f.integration.update({mode:'shadow',weight:1,experimentPercent:10},()=>{});
     assert.deepEqual((await f.service.feed(filters,null)).videos,legacy);
+    assert.equal(f.integration.status().diagnostics.evaluated,0);
+    f.store.update('GLOBAL',0,{mode:'preview',absoluteWeight:.5,maxAdjustment:.25},'admin');
+    assert.deepEqual((await f.service.feed(filters,null)).videos,legacy);
     assert.equal(f.integration.status().diagnostics.evaluated,1);
     f.integration.update({mode:'experimental',weight:1,experimentPercent:10},()=>{});
     const id=Array.from({length:1000},(_,i)=>'account'+i).find(id=>experimentBucket(id)<10)!;
@@ -59,6 +65,12 @@ test('legacy and shadow return identical feed; stable bounded experiment changes
     assert.ok(Number(out.videos.find(v=>v.id==='target')!.recommendation_score)>Number(legacy.find(v=>v.id==='target')!.recommendation_score));
     assert.deepEqual((await f.service.feed(filters,{id})).videos,out.videos);
     assert.deepEqual((await f.service.feed(filters,null)).videos,legacy);
+    f.store.update('EU',0,{mode:'off',absoluteWeight:.5,maxAdjustment:.25},'admin');
+    assert.deepEqual((await f.service.feed(filters,{id,home_region:'EU',region_source:'verified_phone'})).videos,legacy);
+    f.store.update('GLOBAL',1,{mode:'preview',absoluteWeight:.5,maxAdjustment:0},'admin');
+    assert.deepEqual((await f.service.feed(filters,{id})).videos,legacy);
+    f.store.update('GLOBAL',2,{mode:'off',absoluteWeight:.5,maxAdjustment:.25},'admin');
+    assert.deepEqual((await f.service.feed(filters,{id})).videos,legacy);
     f.integration.update({mode:'legacy',weight:0,experimentPercent:0},()=>{});
     assert.deepEqual((await f.service.feed(filters,{id})).videos,legacy);
   }finally{f.db.close();}
@@ -67,6 +79,7 @@ test('expiry, refresh throttle, metadata changes, persistent policy without snap
   const f=fixture();try{
     f.integration.refresh();
     assert.throws(()=>f.integration.refresh(),RefreshCooldownError);
+    f.store.update('GLOBAL',0,{mode:'preview',absoluteWeight:.5,maxAdjustment:.25},'admin');
     f.integration.update({mode:'experimental',weight:1,experimentPercent:10},()=>{});
     const id=Array.from({length:1000},(_,i)=>'account'+i).find(id=>experimentBucket(id)<10)!;
     const restarted=createRecommendationIntegration(f.db,config,()=>at);

@@ -2,7 +2,7 @@ import {useEffect,useState,useRef,type FormEvent} from 'react';
 import {api} from '../../api.ts';
 
 type Settings={mode:'legacy'|'shadow'|'experimental';weight:number;experimentPercent:number};
-type Status={region:string;discoveryFilterActive:boolean;version:string;settings:Settings;
+type Status={region:string;discoveryFilterActive:boolean;version:string;settings:Settings;globalEnabled:boolean;
   snapshot:{status:string;generatedAt:string|null;candidates:number;features:number;ttlSeconds:number;retryAfter:number};
   diagnostics:{evaluated:number;changedTop10:number;experimentalServed:number}};
 const endpoint='/api/admin/analytics/recommendations';
@@ -36,18 +36,19 @@ export function RecommendationAnalytics(){
   }
   return <section className="panel">
     <h2>Аналитика рекомендаций</h2>
-    <p>Пилот оценки качества просмотра. Настройки действуют на экземпляре в указанном регионе; действующие региональные веса сохраняются.</p>
+    <p>Пилот оценки качества просмотра. Использует сохранённый профиль региона аккаунта из раздела выше. Режим и охват пилота действуют на текущем экземпляре.</p>
     {error&&<p role="alert">{error}</p>}{notice&&<p role="status">{notice}</p>}
     <button disabled={busy} onClick={()=>void request('GET')}>Обновить статус</button>
     {data&&draft&&<>
       <p>Регион: <strong>{data.region}</strong> · {data.version} · фильтр выдачи: {data.discoveryFilterActive?'включён':'выключен'}</p>
+      <p>Общий выключатель профилей при последнем обновлении: <strong>{data.globalEnabled?'разрешено':'выключено'}</strong>. После изменения профиля выше обновите статус. GLOBAL off и региональный off всегда блокируют пилот.</p>
       <form onSubmit={save}>
         <label>Режим <select value={draft.mode} disabled={busy} onChange={e=>setDraft({...draft,mode:e.target.value as Settings['mode']})}>
           <option value="legacy">Legacy — прежняя выдача</option><option value="shadow">Shadow — сравнение без изменения выдачи</option>
           <option value="experimental">Experimental — ограниченная группа</option>
         </select></label>
-        <p>При отсутствии свежих данных автоматически используется Legacy. Гости всегда получают прежнюю выдачу.</p>
-        <label>Вес сигнала: {draft.weight.toFixed(2)} <input type="range" min="0" max="1" step="0.05" value={draft.weight} disabled={busy} onChange={e=>setDraft({...draft,weight:Number(e.target.value)})}/></label>
+        <p>При отключённом профиле или отсутствии свежих данных автоматически используется Legacy. Гости всегда получают прежнюю выдачу.</p>
+        <label>Дополнительный масштаб сигнала (поверх регионального предела): {draft.weight.toFixed(2)} <input type="range" min="0" max="1" step="0.05" value={draft.weight} disabled={busy} onChange={e=>setDraft({...draft,weight:Number(e.target.value)})}/></label>
         <label>Охват эксперимента: {draft.experimentPercent}% <input type="range" min="0" max="10" step="1" value={draft.experimentPercent} disabled={busy||draft.mode!=='experimental'} onChange={e=>setDraft({...draft,experimentPercent:Number(e.target.value)})}/></label>
         <div className="table-actions"><button className="primary" disabled={busy}>Сохранить</button>
           <button type="button" disabled={busy} onClick={()=>void request('PATCH',{mode:'legacy',weight:0,experimentPercent:0})}>Вернуть Legacy</button></div>
